@@ -74,13 +74,12 @@ When it is done you get the waveform, a player, downloads and the list of senten
 
 ### 4. Save to a lesson
 
-With a lessons folder mounted, **Save audio and subtitles** writes these files into the chosen step:
+With a lessons folder mounted, the studio lists every `lesson.md` in it (up to four folders deep). **Save audio and subtitles** writes into the chosen step:
 
-- `audio.mp3`
-- `subtitles.vtt`, with the real timings and your `[[shown|spoken]]` markup kept
-- `step.json`, updated so the step uses the new audio
+- the audio file, at the lesson's `audio` pattern (for example `audio/02-style.mp3`); a lesson without one gets `audio: audio/{step}.mp3` in its front matter
+- the step's subtitles block in `lesson.md`, with the real timings and your `[[shown|spoken]]` markup kept. The rest of `lesson.md` is not changed
 
-New files get the same owner as the step folder. Typing in the player follows the new timings when `step.json` uses `"typing": {"fromCue": n, "toCue": m}`. The studio warns you when a step still uses seconds.
+In a multilingual lesson the studio loads and saves the default language. Changed files get the same owner as the lesson folder. Typing in the player follows the new timings when the step uses `typing: { fromCue: n, toCue: m }`. The studio warns you when a step still uses seconds.
 
 ### Pronunciation (Settings tab)
 

@@ -59,7 +59,7 @@ services:
     volumes:
       - ./data:/data
       # Optional: the folder that holds your Code Walkthrough lessons.
-      # The studio finds every lesson.json below it (up to four levels deep).
+      # The studio finds every lesson.md below it (up to four levels deep).
       - ${LESSONS_PATH:-./lessons}:/lessons
     ports:
       - "${STUDIO_PORT:-8090}:8080"

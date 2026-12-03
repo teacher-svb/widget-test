@@ -2,11 +2,11 @@
 
 A Khan Academy style "talk-through" player for code lessons. The left side is a player: an editable code editor that writes the lesson code while narration plays, with subtitles and transport controls. The right side shows the explainer text for the current step and, for HTML/CSS/JS or plain JavaScript lessons, a live preview tab.
 
-Every step is built from separate files, so you can swap or re-record one piece without touching anything else.
+A whole lesson is one Markdown file, `lesson.md`: settings, code, subtitles and explainer text of every step. Only the narration audio lives in separate files next to it. The design is in [docs/briefs/lesson-md.md](docs/briefs/lesson-md.md). To write or generate lessons, start with [docs/authoring-lessons.md](docs/authoring-lessons.md).
 
 ## Quick start
 
-The player loads lesson files with `fetch`, so it needs to be served over HTTP (opening `index.html` from disk will not work).
+The player loads `lesson.md` with `fetch`, so it needs to be served over HTTP (opening `index.html` from disk will not work).
 
 ```bash
 cd code-walkthrough
@@ -21,41 +21,44 @@ Any static host works: GitHub Pages, Forgejo pages, nginx, a Moodle/Canvas file 
 ```
 code-walkthrough/
   index.html              page shell with a lesson picker
+  embed.html              player only, for iframes
   player/
     player.js             the player (no build step)
     player.css            layout, theme (light and dark), editor colors
   lessons/
     index.json            list of lessons shown in the picker
     clicker-button/
-      lesson.json         lesson settings and step order
-      steps/
-        01-markup/
-          step.json       title and timing
-          code.html       the code at the END of this step
-          audio.mp3       narration (optional)
-          subtitles.vtt   captions
-          explainer.md    text for the explainer panel
-        02-style/
-          ...
+      lesson.md           the whole lesson: settings and every step
+      audio/
+        01-markup.mp3     narration per step (optional)
+        02-style.mp3
   tools/
-    new-step.py           scaffold a new step
-    narrate.py            generate audio.mp3 from subtitles with local TTS
+    lessonmd.py           reads and edits lesson.md (used by the other tools)
+    new-step.py           add a step
+    add-language.py       make a lesson multilingual
+    narrate.py            generate the audio from the subtitles with local TTS
+    convert-lesson.py     convert a lesson from the old folder format
+    test_lessonmd.py      tests for lessonmd.py
+    test-player-parser.js checks that player.js and lessonmd.py read lessons the same way
   docs/
+    briefs/lesson-md.md   the lesson.md format
+    authoring-lessons.md  how to write or generate a lesson (also with an AI model)
+    lesson-template.md    a small lesson to copy
     narration-setup.md    Chatterbox (GPU) and Piper (CPU) setup
   narration.example.json  TTS profiles, copy to narration.json
 ```
 
 ## How a step works
 
-Each step's code file contains the **complete** code as it should look when the step ends. The player diffs it against the previous step and types out the difference while the step plays: new text is typed, removed text is backspaced, and everything added in the current step is highlighted.
+Each step's code block contains the **complete** code as it should look when the step ends. The player diffs it against the previous step and types out the difference while the step plays: new text is typed, removed text is backspaced, and everything added in the current step is highlighted.
 
 Because the editor state is calculated from "which step, how many seconds in", you can:
 
 - seek anywhere on the timeline
-- change one code file and the typing for that step (and only that step) updates
-- reorder, add or remove steps by editing the `steps` array in `lesson.json`
+- change one step's code and the typing for that step (and only that step) updates
+- reorder, add or remove steps by moving or deleting their sections in `lesson.md`
 
-If a step has no code file, it keeps the previous step's code. That is useful for a pure "talking" step.
+If a step has no code block, it keeps the previous step's code. That is useful for a pure "talking" step.
 
 ### Playback speed and typing speed
 
@@ -76,51 +79,87 @@ The setting is remembered per browser, and can be set when embedding: `CodePlaye
 
 Students can pause and edit the code at any time. The preview updates with their changes. Pressing play (or "Restore lesson code") puts the lesson code back and continues.
 
-## lesson.json
+## lesson.md
 
-```json
-{
-  "title": "Build a click counter",
-  "languageLabel": "HTML / CSS / JS",
-  "mode": "htmlmixed",
-  "preview": "html",
-  "lang": "en-US",
-  "tabSize": 2,
-  "cps": 16,
-  "files": {
-    "code": "code.html",
-    "audio": "audio.mp3",
-    "subtitles": "subtitles.vtt",
-    "explainer": "explainer.md"
-  },
-  "steps": ["01-markup", "02-style", "03-behavior", "04-polish"]
-}
+A lesson is one Markdown file. It reads well on GitHub and in any editor, and the player needs nothing else except the audio files.
+
+``````markdown
+---
+title: Build a click counter
+languageLabel: HTML / CSS / JS
+mode: htmlmixed
+preview: html
+lang: nl
+tabSize: 2
+cps: 16
+audio: audio/{step}.mp3
+---
+
+# 01-markup
+
+```yaml step
+title: The markup
+typing: { fromCue: 1, toCue: 3 }
 ```
+
+```html code
+<!doctype html>
+...
+```
+
+```vtt subtitles
+1
+00:00.400 --> 00:02.865
+Elke webpagina begint met hetzelfde skelet:
+
+2
+00:02.865 --> 00:06.714
+een doctype, een html-element, een head en een body.
+```
+
+## The markup
+
+Everything else in the step is the explainer text.
+
+# 02-style
+...
+``````
+
+### Rules
+
+- The **front matter** (between the `---` lines at the top) holds the lesson settings.
+- A **level-1 heading** starts a step and holds only its id: `# 02-style` (letters, digits, `-`, `_`, `.`). The order of the headings is the order of the steps. Explainers use `##` and lower.
+- Three kinds of fenced blocks have a meaning for the player, recognised by the **second word** of their info string:
+  - `yaml step`: the step settings (at most one per step)
+  - `<language> code`, for example `cpp code` or `html code`: the complete code at the END of the step (at most one). The first word only gives syntax colors on GitHub; the editor uses `mode`.
+  - `vtt subtitles`: the subtitles, as WebVTT cues (the `WEBVTT` header is optional)
+- **All other text** in a step, including ordinary fenced examples such as a `js` block, is the explainer.
+- If the code itself contains a line starting with three backticks, use a longer fence (four backticks) around it. The tools do this for you.
+
+The front matter and step blocks are YAML, in a small subset the player reads without a library: `key: value`, nesting by indenting with spaces, lists `[nl, en]` or `- nl`, mappings `{ fromCue: 2, toCue: 5 }`, quoted strings, `|` blocks and `#` comments. Put a value in quotes when it contains `: ` or starts with a special character: `title: "Van C# naar C++: opfrissing"`. Mistakes are reported with their line number in lesson.md, in the player and in the tools.
+
+### Lesson settings (front matter)
 
 | Key | Meaning |
 |---|---|
 | `title` | Lesson title |
 | `languageLabel` | Label shown in the player header |
 | `mode` | CodeMirror 5 mode: `htmlmixed`, `javascript`, `css`, `text/x-csharp`, `text/x-java`, `text/x-c++src`, ... |
-| `preview` | `"html"` renders the code as a page, `"console"` runs JavaScript and shows `console.log` output, `null` hides the preview tab |
+| `preview` | `html` renders the code as a page, `console` runs JavaScript and shows `console.log` output, `null` hides the preview tab |
 | `lang` | Language for the browser voice fallback, for example `nl-BE` or `en-US` |
 | `tabSize` | Indentation width in the editor |
 | `cps` | Default typing speed in characters per second |
-| `files` | Default file names inside each step folder. Set one to `null` to disable it for every step |
-| `transition` | Optional default transition for every step: `"typing"` (default) or `"morph"` |
-| `starterCode` | Optional code that is already in the editor before step 1 |
+| `audio` | Audio file of each step, relative to lesson.md. `{step}` is the step id, `{lang}` the language in a multilingual lesson. Without it there is no audio and the browser voice can read the subtitles |
+| `transition` | Optional default transition for every step: `typing` (default) or `morph` |
+| `starterCode` | Optional code that is already in the editor before step 1 (a `|` block) |
 | `languages`, `defaultLanguage` | Make the lesson multilingual, see [Multiple languages](#multiple-languages) |
-| `stepsDir` | Optional, defaults to `steps` |
+| `narration` | Narration settings for this lesson, see [narration.json](#narrationjson) |
 
-To use audio in every step, set `"audio": "audio.mp3"` in `files` and drop an `audio.mp3` in each step folder. The demo lessons have `"audio": null` and use the browser voice instead (see below).
+### Step settings (yaml step block)
 
-## step.json
-
-```json
-{
-  "title": "Center and style it",
-  "typing": { "fromCue": 1, "toCue": 5 }
-}
+```yaml
+title: Center and style it
+typing: { fromCue: 1, toCue: 5 }
 ```
 
 | Key | Meaning |
@@ -130,47 +169,42 @@ To use audio in every step, set `"audio": "audio.mp3"` in `files` and drop an `a
 | `typing.toCue` | Typing is finished when this cue ends |
 | `typing.start` / `typing.end` | The same in seconds, if you prefer fixed times |
 | `typing.cps` | Typing speed when no end is given, overrides the lesson `cps` |
-| `transition` | `"typing"` (default), `"morph"` or `"fade"`, see below. Overrides the lesson `transition` |
+| `transition` | `typing` (default), `morph` or `fade`, see below. Overrides the lesson `transition` |
 | `mode`, `languageLabel`, `preview` | Switch editor mode, header label or preview kind from this step on. A step without them keeps what the previous step used |
 | `chapter` | Groups steps in the step list under a chapter heading; only the current chapter is expanded. A step without it stays in the previous step's chapter |
-| `typing.<lang>` | Typing window for one language in a multilingual lesson, for example `"en": { "toCue": 5 }` |
+| `typing.<lang>` | Typing window for one language in a multilingual lesson, for example `en: { toCue: 5 }` |
 | `duration` | Only needed when there is no audio. Otherwise the step lasts as long as its audio file, or until the last subtitle ends |
-| `files` | Override file names for this step only, for example `{ "audio": "take2.mp3" }` |
+| `audio` | Audio file for this step only, for example `audio/02-style-take2.mp3`, or `null` for none. Overrides the lesson's `audio` |
 
 Use cue numbers rather than seconds. When the narration is regenerated the timings change, but "typing happens while sentences 2 to 4 are spoken" stays true.
 
 ## Morphing between two versions
 
-With `"transition": "morph"` a step does not type its code. Instead the code morphs from the previous step to this one, like the Morph transition in PowerPoint: tokens that appear in both versions slide to their new place, removed tokens fade out and new tokens fade in. Afterwards the new tokens stay highlighted.
+With `transition: morph` a step does not type its code. Instead the code morphs from the previous step to this one, like the Morph transition in PowerPoint: tokens that appear in both versions slide to their new place, removed tokens fade out and new tokens fade in. Afterwards the new tokens stay highlighted.
 
 Combined with `mode`, `languageLabel` and `preview` this shows one piece of code turning into another language. The lesson `csharp-to-js-basics` morphs C# code into JavaScript, for example in its "let and const" step:
 
-```json
-{
-  "title": "let and const in JavaScript",
-  "chapter": "Variabelen",
-  "transition": "morph",
-  "mode": "javascript",
-  "languageLabel": "JavaScript",
-  "preview": "console",
-  "typing": { "fromCue": 2 }
-}
+```yaml step
+title: let and const in JavaScript
+chapter: Variabelen
+transition: morph
+mode: javascript
+languageLabel: JavaScript
+preview: console
+typing: { fromCue: 2 }
 ```
 
 - The `typing` window sets when the morph plays. Without an end (`toCue` or `end`) a morph takes 2 seconds.
-- `"transition": "fade"` crossfades to the new code without moving any tokens (1.2 seconds by default). Use it when the code changes to something unrelated, for example at the start of a new chapter.
+- `transition: fade` crossfades to the new code without moving any tokens (1.2 seconds by default). Use it when the code changes to something unrelated, for example at the start of a new chapter.
 - During the morph the header shows both languages, for example `C# → JavaScript`. The editor switches to the new mode halfway.
 - Tokens are matched on their exact text, so keep names the same where you want them to travel (`age` stays `age`). Renamed tokens crossfade.
 - Typing speed applies to morphs too: 2x halves the morph, Instant skips it. With "reduce motion" turned on in the operating system, the morph is a crossfade without movement.
-- `files` only applies to its own step, so later steps in the new language also need `"files": { "code": "code.js" }`. `tools/new-step.py` copies that override for you.
 
 ## Subtitles
 
-Standard WebVTT. The cue times are relative to the start of the step.
+WebVTT cues inside the step's `vtt subtitles` block. The cue times are relative to the start of the step.
 
-```
-WEBVTT
-
+```vtt subtitles
 1
 00:00.000 --> 00:04.500
 Every web page starts from the same skeleton.
@@ -180,7 +214,7 @@ Every web page starts from the same skeleton.
 Inside the body we add a main element.
 ```
 
-Subtitles do double duty: they are shown under the editor (toggle with CC), and when a step has no audio file the **Voice** toggle reads them aloud with the browser's speech synthesis. That lets you prototype a lesson before recording anything. Browser voices speak at their own pace, so in voice mode the timeline waits at the end of each subtitle until the sentence is finished. Steps can then take a little longer than their timings say.
+Subtitles do double duty: they are shown under the editor (toggle with CC), and when a step has no audio the **Voice** toggle reads them aloud with the browser's speech synthesis. That lets you prototype a lesson before recording anything. Browser voices speak at their own pace, so in voice mode the timeline waits at the end of each subtitle until the sentence is finished. Steps can then take a little longer than their timings say.
 
 ### Showing one thing and saying another
 
@@ -194,16 +228,20 @@ If you record narration yourself, Whisper can create the subtitles:
 whisper audio.mp3 --language en --output_format vtt
 ```
 
+Then paste the cues from the `.vtt` file into the step's subtitles block.
+
 ## Generating narration with local TTS
 
-`tools/narrate.py` turns the subtitles of each step into `audio.mp3` with a local TTS engine, so the subtitles are the script and the audio follows from them.
+`tools/narrate.py` turns the subtitles of each step into an audio file with a local TTS engine, so the subtitles are the script and the audio follows from them.
 
 For every step it:
 
-1. reads the cue texts from `subtitles.vtt` (the timings in the file are ignored)
+1. reads the cue texts from the step's subtitles block (the timings in it are ignored)
 2. generates one clip per cue and caches it, so only new or changed sentences are generated again
-3. joins the clips with short pauses into `audio.mp3`, with loudness normalized across steps
-4. rewrites `subtitles.vtt` with the real timings and points the step at the new audio
+3. joins the clips with short pauses into the step's audio file (the lesson's `audio` pattern, by default `audio/<step>.mp3`), with loudness normalized across steps
+4. writes the real timings into the subtitles block, and adds `audio: audio/{step}.mp3` to the front matter when the lesson had no audio yet. The rest of lesson.md stays exactly as it was
+
+Steps with `audio: null` are skipped.
 
 Because typing uses cue numbers, it follows the new timings automatically.
 
@@ -236,17 +274,19 @@ It needs Python 3.10 or newer and ffmpeg, nothing else.
 | `cacheDir` | Where clips are cached, default `.narration-cache` next to `narration.json` |
 | `languages` | Settings per language, for example `{ "en": { "profile": "chatterbox-en", "lexicon": { ... } } }`. Applied on top of `settings`, below the profile. A single-language lesson uses the language of its `lang` (`nl-BE` uses `nl`) |
 
-A lesson can override any of these with a `narration` object in its `lesson.json`, for example a different profile or extra lexicon entries for that lesson:
+A lesson can override any of these with `narration` in its front matter, for example a different profile or extra lexicon entries for that lesson:
 
-```json
-"narration": { "profile": "chatterbox", "lexicon": { "flexbox": "flex box" } }
+```yaml
+narration:
+  profile: chatterbox
+  lexicon: { flexbox: flex box }
 ```
 
 Settings that change the sound (engine, voice, model, speed, `extra`) are part of the cache key, so changing them regenerates the clips. Changing the server address does not.
 
 ### Using Narration Studio as the engine
 
-With `"engine": "studio"` the script hands each step to Narration Studio, which does the generation. You get the studio's models (Chatterbox, Babbeldoos, ElevenLabs, Piper), its cache and its pronunciation list, while the files are still written into your local lesson folder.
+With `"engine": "studio"` the script hands each step to Narration Studio, which does the generation. You get the studio's models (Chatterbox, Babbeldoos, ElevenLabs, Piper), its cache and its pronunciation list, while the audio and timings are still written into your local lesson.
 
 ```json
 "studio": {
@@ -275,46 +315,61 @@ See [docs/narration-setup.md](docs/narration-setup.md) for running Chatterbox Mu
 
 ## Multiple languages
 
-Only what is language-specific needs a version per language: subtitles, audio and explainer. The code is shared.
+Only what is language-specific needs a version per language: subtitles, explainer and audio. The code and the step settings are shared.
 
-```
-steps/01-markup/
-  step.json
-  code.html             the same in every language
-  subtitles.nl.vtt
-  subtitles.en.vtt
-  audio.nl.mp3
-  audio.en.mp3
-  explainer.nl.md
-  explainer.en.md
+List the languages once in the front matter, and put `{lang}` in the audio pattern:
+
+```yaml
+languages: [nl, en]
+defaultLanguage: nl
+audio: audio/{step}.{lang}.mp3
 ```
 
-In `lesson.json` you list the languages once and put `{lang}` in the file names:
+In each step, the subtitles and explainer text come first in the default language. A line `<!-- lang: en -->` switches to another language for the text that follows, until the next such line or the next step:
 
-```json
-"languages": ["nl", "en"],
-"defaultLanguage": "nl",
-"files": {
-  "code": "code.html",
-  "subtitles": "subtitles.{lang}.vtt",
-  "audio": "audio.{lang}.mp3",
-  "explainer": "explainer.{lang}.md"
-}
+````markdown
+# 01-markup
+
+```yaml step
+title: { nl: De opmaak, en: The markup }
 ```
 
-Lessons without `languages` keep working exactly as before.
+```html code
+...
+```
+
+```vtt subtitles
+1
+00:00.400 --> 00:02.865
+Elke webpagina begint met hetzelfde skelet.
+```
+
+Uitleg in het Nederlands.
+
+<!-- lang: en -->
+
+```vtt subtitles
+1
+00:00.400 --> 00:02.865
+Every web page starts from the same skeleton.
+```
+
+Explanation in English.
+````
+
+`vtt subtitles en` (the language as third word) also works without a `<!-- lang -->` line. Lessons without `languages` have one language and no markers.
 
 ### Translate cue by cue
 
 Typing uses cue numbers, so translate sentence by sentence and keep the same number of cues. Then one `typing` setting works for every language. When a translation really needs a different split, override it for that language:
 
-```json
-"typing": { "fromCue": 2, "toCue": 4, "en": { "fromCue": 2, "toCue": 5 } }
+```yaml
+typing: { fromCue: 2, toCue: 4, en: { fromCue: 2, toCue: 5 } }
 ```
 
 Translating cue by cue has a bonus: the player can show English subtitles over Dutch audio, using the Dutch timings. That helps exchange students before any English audio is recorded. If the cue counts of the two languages differ, the player shows the audio's own subtitles instead.
 
-Step titles and chapters can be translated too: `"title": { "nl": "De opmaak", "en": "The markup" }`.
+Step titles and chapters can be translated too: `title: { nl: De opmaak, en: The markup }`.
 
 ### In the player
 
@@ -333,7 +388,7 @@ A step that is missing a translation (no subtitles and no audio in that language
 python3 tools/add-language.py lessons/clicker-button en
 ```
 
-This copies every step's subtitles and explainer of the default language to the new language, with the same cues, ready to translate in place. Step titles and chapters become `{ "nl": ..., "en": ... }`. A lesson without `languages` is converted first: its files are renamed to the `{lang}` form (`subtitles.vtt` becomes `subtitles.nl.vtt`, `audio.mp3` becomes `audio.nl.mp3`), with the language taken from `lang` or `--from nl`.
+This copies every step's subtitles and explainer of the default language into a new `<!-- lang: en -->` section at the end of the step, with the same cues, ready to translate in place. Step titles and chapters become `{ nl: ..., en: ... }`. A lesson without `languages` is converted first: its front matter gets `languages` and `defaultLanguage` (from `lang` or `--from nl`), and its audio files are renamed to the `{lang}` form (`audio/01-markup.mp3` becomes `audio/01-markup.nl.mp3`).
 
 ### Narration per language
 
@@ -351,11 +406,19 @@ Each language can use its own profile and lexicon. Babbeldoos is Dutch only, so 
 }
 ```
 
-or for one lesson in its `lesson.json`: `"narration": { "nl": { "profile": "studio-flemish" }, "en": { "profile": "studio-en" } }`. The profile is taken from `--profile`, then the lesson, then `narration.json`'s `languages`, then `default`.
+or for one lesson in its front matter:
+
+```yaml
+narration:
+  nl: { profile: studio-flemish }
+  en: { profile: studio-en }
+```
+
+The profile is taken from `--profile`, then the lesson, then `narration.json`'s `languages`, then `default`.
 
 ## Explainer
 
-Plain Markdown. Supported: headings, paragraphs, bullet and numbered lists, blockquotes, fenced code blocks, inline code, bold, italic and links. Tables are not supported by the built-in renderer.
+All text of a step outside its step, code and subtitles blocks. Supported: headings (`##` and lower; `#` starts a step), paragraphs, bullet and numbered lists, blockquotes, fenced code blocks, inline code, bold, italic and links. Tables are not supported by the built-in renderer.
 
 ## Live preview
 
@@ -370,13 +433,30 @@ While the lesson types, the preview refreshes at most every 0.7 seconds. While a
 python3 tools/new-step.py lessons/clicker-button 05-reset "Add a reset button"
 ```
 
-This copies the previous step's code into the new folder, creates stub `subtitles.vtt`, `explainer.md` and `step.json` files, and appends the step to `lesson.json`. Then edit the code file to its end state.
+This adds a `# 05-reset` section at the end of lesson.md with a copy of the previous step's code, a step block with the title, and stub subtitles and explainer (per language in a multilingual lesson). Then edit the code block to its end state. To put a step elsewhere, move its section.
 
 ## Adding a lesson
 
-1. Create `lessons/<lesson-id>/lesson.json` and its step folders.
+1. Create `lessons/<lesson-id>/lesson.md` (copy an existing lesson to start).
 2. Add `{ "id": "<lesson-id>", "title": "...", "summary": "..." }` to `lessons/index.json`.
 3. Link straight to it with `index.html#<lesson-id>`.
+
+### Converting a lesson from the old folder format
+
+Lessons used to be a `lesson.json` with a folder per step (`step.json`, a code file, `subtitles.vtt`, `explainer.md`, `audio.mp3`). Convert one with:
+
+```bash
+python3 tools/convert-lesson.py lessons/<lesson-id>
+```
+
+It writes `lesson.md`, moves the audio to `audio/`, checks that the new file has the same code, subtitles, explainers and settings, and only then removes the old files (with git when they are tracked). `--keep` leaves the old files in place.
+
+### Checks
+
+```bash
+python3 -m unittest discover -s tools -p 'test_*.py'   # lessonmd.py; every lesson parses
+node tools/test-player-parser.js                       # player.js and lessonmd.py agree
+```
 
 ## Embedding the player in another page
 
@@ -387,13 +467,13 @@ This copies the previous step's code into the new folder, creates stub `subtitle
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
 <script src="player/player.js"></script>
 <script>
-  CodePlayer.mount(document.getElementById('lesson'), 'lessons/js-arrays/');
+  CodePlayer.mount(document.getElementById('lesson'), 'lessons/js-arrays/lesson.md');
 </script>
 ```
 
 Load the CodeMirror modes your lesson needs (`htmlmixed` also needs `xml`, `javascript` and `css`; C# needs `clike`). Without CodeMirror the player falls back to a plain text editor, so it also works offline, just without syntax colors.
 
-`mount` returns a promise. After mounting, `element.codePlayer` exposes `play()`, `pause()`, `seek(seconds)` and `step(index)`.
+The second argument is the URL of the lesson.md, relative to the page; audio paths inside it are relative to the lesson.md. `mount` returns a promise. After mounting, `element.codePlayer` exposes `play()`, `pause()`, `seek(seconds)` and `step(index)`.
 
 ### In an iframe: embed.html
 
@@ -406,7 +486,7 @@ Load the CodeMirror modes your lesson needs (`htmlmixed` also needs `xml`, `java
 
 | Parameter | Meaning |
 |---|---|
-| `lesson` | Lesson folder name (required). `embed.html#<lesson-id>` also works |
+| `lesson` | Lesson id: plays `lessons/<id>/lesson.md` (required). `embed.html#<lesson-id>` also works |
 | `lang` | Audio language of a multilingual lesson |
 | `sub` | Subtitle language, or `off` |
 | `typing` | `1`, `2` or `instant` |

@@ -576,7 +576,7 @@
   color: var(--cp-muted);
   overflow-wrap: anywhere;
 }
-.cp-source::before { content: "Step files: "; }
+.cp-source::before { content: "Source: "; }
 
 .cp-preview-bar {
   flex: none;

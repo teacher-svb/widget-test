@@ -7,7 +7,7 @@
 <!--
   Player only, for embedding in an iframe (GitBook custom block, LMS, another site).
 
-  embed.html?lesson=<id>                lesson folder name in lessons/ (required)
+  embed.html?lesson=<id>                lesson id: plays lessons/<id>/lesson.md (required)
             &lang=en                    audio language (multilingual lessons)
             &sub=nl | off               subtitle language
             &typing=1 | 2 | instant     typing speed
@@ -89,7 +89,7 @@
     }
   }
 
-  // Lesson ids are folder names. Refuse anything else, so the URL cannot point
+  // Lesson ids are folder names in lessons/. Refuse anything else, so the URL cannot point
   // the player at another path or another origin.
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(lesson || '')) {
     root.innerHTML = '<div class="cp-error"><strong>No lesson selected.</strong><br>' +
@@ -106,7 +106,7 @@
   if (typing === 'instant') options.typingSpeed = 'instant';
   if (params.has('pause')) options.pauseAfterStep = params.get('pause') !== '0';
 
-  CodePlayer.mount(root, 'lessons/' + lesson + '/', options)
+  CodePlayer.mount(root, 'lessons/' + lesson + '/lesson.md', options)
     .catch(function () { /* the player shows its own error */ })
     .then(ready);
 })();

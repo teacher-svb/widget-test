@@ -94,13 +94,46 @@ async function loadLessons(base: string): Promise<LessonEntry[] | null> {
     return list.filter((l) => l && typeof l.id === 'string' && LESSON_ID.test(l.id));
 }
 
+async function fetchText(url: string): Promise<string | null> {
+    try {
+        const res = await fetch(url);
+        return res.ok ? await res.text() : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * `languages` from a lesson.md's front matter: `languages: [nl, en]` or a
+ * `- nl` list under `languages:`. Only this key is needed here, so this is not
+ * a YAML parser; the player has the full one.
+ */
+function frontMatterLanguages(text: string): string[] {
+    const lines = text.replace(/\r/g, '').split('\n');
+    if (lines[0]?.trimEnd() !== '---') return [];
+    const end = lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(l));
+    const front = lines.slice(1, end < 0 ? 0 : end);
+    const at = front.findIndex((l) => /^languages\s*:/.test(l));
+    if (at < 0) return [];
+    const unquote = (s: string) => s.trim().replace(/^(["'])(.*)\1$/, '$2');
+    const rest = front[at].replace(/^languages\s*:/, '').replace(/\s+#.*$/, '').trim();
+    let values: string[] = [];
+    if (rest.startsWith('[')) {
+        values = rest.replace(/^\[|\]$/g, '').split(',').map(unquote);
+    } else if (!rest) {
+        for (const line of front.slice(at + 1)) {
+            const item = /^\s*-\s+(.*?)\s*(#.*)?$/.exec(line);
+            if (!item) break;
+            values.push(unquote(item[1]));
+        }
+    }
+    return values.filter((l) => LANGUAGE.test(l));
+}
+
 async function loadLanguages(base: string, lesson: string): Promise<string[]> {
     if (!LESSON_ID.test(lesson)) return [];
-    const data = await fetchJson<{ languages?: unknown }>(
-        new URL(`lessons/${lesson}/lesson.json`, base).toString(),
-    );
-    const languages = Array.isArray(data?.languages) ? data.languages : [];
-    return languages.filter((l): l is string => typeof l === 'string' && LANGUAGE.test(l));
+    const text = await fetchText(new URL(`lessons/${lesson}/lesson.md`, base).toString());
+    return text ? frontMatterLanguages(text) : [];
 }
 
 const walkthroughBlock = createComponent<Props, State, Action, Context>({

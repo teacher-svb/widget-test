@@ -87,7 +87,7 @@
     fresh.id = 'player';
     root.replaceWith(fresh);
     root = fresh;
-    CodePlayer.mount(root, 'lessons/' + entry.id + '/');
+    CodePlayer.mount(root, 'lessons/' + entry.id + '/lesson.md');
     try { history.replaceState(null, '', '#' + entry.id); } catch (e) { /* ignore */ }
   }
 

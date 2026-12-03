@@ -482,7 +482,7 @@
     if (!lesson || !step || !S.job) return;
     api('POST', '/api/outputs/' + S.job.id + '/save-to-lesson', { lesson: lesson, step: step }).then(function (r) {
       $('#save-lesson-msg').textContent = 'Saved to ' + r.path;
-      toast(r.warning ? 'Saved. ' + r.warning : 'Saved audio.mp3 and subtitles to ' + r.path, !!r.warning);
+      toast(r.warning ? 'Saved. ' + r.warning : 'Saved the audio and subtitles to ' + r.path, !!r.warning);
       loadLessons();
       api('GET', '/api/jobs/' + S.job.id).then(function (j) { S.job = j; });
     }).catch(function (e) { toast(e.message, true); });

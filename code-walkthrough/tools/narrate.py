@@ -1,28 +1,30 @@
 #!/usr/bin/env python3
 """Generate narration audio for lesson steps from their subtitles.
 
-For every step it:
-  1. reads the cue texts from subtitles.vtt (the timings in the file are ignored)
+For every step of a lesson.md it:
+  1. reads the cue texts from the step's ```vtt subtitles block (the timings are ignored)
   2. turns each cue into speech with a local TTS engine, caching every clip
      so only new or changed sentences are generated
-  3. joins the clips with short pauses into audio.mp3
-  4. rewrites subtitles.vtt with the real timings
+  3. joins the clips with short pauses into the step's audio file
+     (the lesson's "audio" pattern, by default audio/{step}.mp3)
+  4. writes the real timings back into the subtitles block; the rest of
+     lesson.md stays as it is
 
-Typing in step.json should use cue numbers ("typing": {"fromCue": 1, "toCue": 3})
+Typing in the step block should use cue numbers (typing: { fromCue: 1, toCue: 3 })
 so it stays in sync after the timings change.
 
 Usage:
-  python3 tools/narrate.py lessons/my-lesson
+  python3 tools/narrate.py lessons/my-lesson                    # the folder or its lesson.md
   python3 tools/narrate.py lessons/my-lesson --steps 02-style 03-behavior
   python3 tools/narrate.py lessons/my-lesson --profile piper     # quick draft voice
   python3 tools/narrate.py lessons/my-lesson --dry-run           # show what would be generated
   python3 tools/narrate.py lessons/my-lesson --force             # ignore the cache
 
 Settings come from narration.json (searched from the lesson folder upwards), and
-can be overridden per lesson with a "narration" object in lesson.json.
+can be overridden per lesson with "narration" in the lesson's front matter.
 
-Multilingual lessons ("languages": ["nl", "en"] in lesson.json, file names with
-{lang}) are narrated per language, each with its own profile and lexicon:
+Multilingual lessons (languages: [nl, en] in the front matter) are narrated per
+language, each with its own profile and lexicon:
   python3 tools/narrate.py lessons/my-lesson               # every language
   python3 tools/narrate.py lessons/my-lesson --lang en     # only English
 
@@ -46,6 +48,9 @@ import urllib.request
 import wave
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lessonmd import Lesson, LessonError, parse_cues, subtitles_block  # noqa: E402
+
 SAMPLE_RATE = 24000
 
 DEFAULTS = {
@@ -58,7 +63,6 @@ DEFAULTS = {
     "trimSilence": True,
     "loudnorm": True,
     "mp3Quality": 4,
-    "output": "audio.mp3",
     "cacheDir": ".narration-cache",
     "timeout": 600,
     "lexicon": {},
@@ -115,46 +119,6 @@ def resolve_settings(config: dict, lesson: dict, profile_name: str | None, lang:
         s.update({k: v for k, v in layer.items() if k not in ("lexicon", "profile")})
     s["lexicon"] = lexicon
     return name, s
-
-
-def named(file: str, lang: str | None) -> str:
-    return file.replace("{lang}", lang) if lang else file
-
-
-def step_files(lesson: dict, meta: dict) -> dict:
-    return {**lesson.get("files", {}), **meta.get("files", {})}
-
-
-def audio_target(lesson: dict, meta: dict, s: dict, lang: str | None):
-    """(name to store in step.json, file to write). A multilingual lesson
-    writes one audio file per language, so its audio name needs {lang}."""
-    if not lesson.get("languages"):
-        return s["output"], s["output"]
-    template = step_files(lesson, meta).get("audio") or "audio.{lang}.mp3"
-    if "{lang}" not in template:
-        die(f"the audio file name '{template}' needs {{lang}} in a multilingual lesson, for example audio.{{lang}}.mp3")
-    return template, named(template, lang)
-
-
-def parse_vtt(text: str):
-    cues = []
-    for block in re.split(r"\n{2,}", text.replace("\r", "").strip()):
-        lines = block.split("\n")
-        idx = next((i for i, l in enumerate(lines) if "-->" in l), None)
-        if idx is None:
-            continue
-        cue_text = "\n".join(lines[idx + 1:]).strip()
-        if cue_text:
-            cues.append(cue_text)
-    return cues
-
-
-def fmt_ts(t: float) -> str:
-    t = max(0.0, t)
-    h = int(t // 3600)
-    m = int((t % 3600) // 60)
-    s = t - h * 3600 - m * 60
-    return (f"{h:02d}:" if h else "") + f"{m:02d}:{s:06.3f}"
 
 
 def spoken_text(cue: str, lexicon: dict) -> str:
@@ -284,37 +248,45 @@ def silence(seconds: float) -> bytes:
     return b"\x00\x00" * int(round(seconds * SAMPLE_RATE))
 
 
-def read_step(step_dir: Path, lesson: dict, lang: str | None):
-    """step.json, the subtitle file for `lang` and its cues; None when there is nothing to narrate."""
-    step_json_path = step_dir / "step.json"
-    meta = json.loads(step_json_path.read_text()) if step_json_path.exists() else {}
-    vtt_path = step_dir / named(step_files(lesson, meta).get("subtitles") or "subtitles.vtt", lang)
-    if not vtt_path.exists():
-        print(f"  {step_dir.name}: no {vtt_path.name}, skipped")
+def read_step(lesson: Lesson, sid: str, lang: str):
+    """The step and the cue texts of its subtitles in `lang` ('' in a
+    single-language lesson); None when there is nothing to narrate."""
+    step = lesson.step(sid)
+    tr = step.tracks.get(lang)
+    where = f"subtitles ({lang})" if lang else "subtitles"
+    if not tr or tr.subtitles is None:
+        print(f"  {sid}: no {where} block, skipped")
         return None
-    cues = parse_vtt(vtt_path.read_text(encoding="utf-8"))
+    cues = parse_cues(tr.subtitles)
     if not cues:
-        print(f"  {step_dir.name}: {vtt_path.name} contains no cues, skipped")
+        print(f"  {sid}: the {where} block contains no cues, skipped")
         return None
-    return step_json_path, meta, vtt_path, cues
+    try:
+        target = lesson.audio_target(step, lang)
+    except LessonError as e:
+        die(str(e))
+    if target is None:
+        print(f"  {sid}: the step has audio: null, skipped")
+        return None
+    return step, cues, target
 
 
-def narrate_step(step_dir: Path, lesson: dict, s: dict, cache_dir: Path, args, lang: str | None) -> bool:
-    found = read_step(step_dir, lesson, lang)
+def narrate_step(lesson: Lesson, sid: str, s: dict, cache_dir: Path, args, lang: str) -> bool:
+    found = read_step(lesson, sid, lang)
     if not found:
         return False
-    step_json_path, meta, vtt_path, cues = found
+    step, cues, (store, output_name) = found
 
     spoken = [spoken_text(c, s["lexicon"]) for c in cues]
     missing = [t for t in spoken if args.force or not (cache_dir / f"{cache_key(s, t)}.wav").exists()]
 
     if args.dry_run:
-        print(f"  {step_dir.name}: {len(cues)} cues, {len(cues) - len(missing)} cached, {len(missing)} to generate")
+        print(f"  {sid}: {len(cues)} cues, {len(cues) - len(missing)} cached, {len(missing)} to generate")
         for t in missing:
             print(f"      + {t}")
         return False
 
-    print(f"  {step_dir.name}: {len(cues)} cues, generating {len(missing)}")
+    print(f"  {sid}: {len(cues)} cues, generating {len(missing)}")
     clips = []
     for i, text in enumerate(spoken, 1):
         clip = clip_for(text, s, cache_dir, args.force)
@@ -338,7 +310,8 @@ def narrate_step(step_dir: Path, lesson: dict, s: dict, cache_dir: Path, args, l
     frames.append(silence(s["tail"]))
     total = t + s["tail"]
 
-    audio_name, output_name = audio_target(lesson, meta, s, lang)
+    output = lesson.path.parent / output_name
+    output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         joined = Path(tmp) / "joined.wav"
         with wave.open(str(joined), "wb") as w:
@@ -349,29 +322,24 @@ def narrate_step(step_dir: Path, lesson: dict, s: dict, cache_dir: Path, args, l
         ff = ["-i", str(joined)]
         if s["loudnorm"]:
             ff += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", str(SAMPLE_RATE)]
-        ff += ["-codec:a", "libmp3lame", "-qscale:a", str(s["mp3Quality"]), str(step_dir / output_name)]
+        ff += ["-codec:a", "libmp3lame", "-qscale:a", str(s["mp3Quality"]), str(output)]
         run_ffmpeg(ff)
 
-    finish_step(step_json_path, meta, lesson, vtt_path, cues, timings, total, audio_name, output_name)
+    finish_step(lesson, sid, lang, cues, timings, total, store, output_name)
     return True
 
 
-def finish_step(step_json_path, meta, lesson, vtt_path, cues, timings, total, audio_name, output_name):
-    """Write subtitles with the real timings and point the step at its audio
-    (`audio_name`, which can contain {lang})."""
+def finish_step(lesson: Lesson, sid: str, lang: str, cues, timings, total, store, output_name):
+    """Write the real timings into the step's subtitles block and, when the
+    lesson had no audio pattern yet, add `store` to its front matter."""
     # Same text (markup kept), real timings. Each cue stays visible until the next starts.
-    out = ["WEBVTT", ""]
-    for i, (cue, (start, end)) in enumerate(zip(cues, timings)):
-        shown_until = timings[i + 1][0] if i + 1 < len(timings) else total
-        out += [str(i + 1), f"{fmt_ts(start)} --> {fmt_ts(max(end, shown_until))}", cue, ""]
-    vtt_path.write_text("\n".join(out), encoding="utf-8")
-
-    lesson_audio = lesson.get("files", {}).get("audio")
-    if lesson_audio != audio_name and meta.get("files", {}).get("audio") != audio_name:
-        meta.setdefault("files", {})["audio"] = audio_name
-        step_json_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
-
-    print(f"      wrote {output_name} ({total:.1f}s) and updated {vtt_path.name}")
+    shown = [[start, max(end, timings[i + 1][0] if i + 1 < len(timings) else total)]
+             for i, (start, end) in enumerate(timings)]
+    lesson.set_subtitles(lesson.step(sid), lang, subtitles_block(cues, shown))
+    if store:
+        lesson.set_meta("audio", store)
+    lesson.save()
+    print(f"      wrote {output_name} ({total:.1f}s) and updated the subtitles in {lesson.path.name}")
 
 
 # ---------------------------------------------------------------------------
@@ -429,18 +397,19 @@ def studio_jobs_file(cache_dir):
     return cache_dir / "studio-jobs.json"
 
 
-def narrate_step_studio(step_dir, lesson_dir, lesson, s, cache_dir, studio, args, lang):
-    found = read_step(step_dir, lesson, lang)
+def narrate_step_studio(lesson: Lesson, sid, s, cache_dir, studio, args, lang):
+    found = read_step(lesson, sid, lang)
     if not found:
         return False
-    step_json_path, meta, vtt_path, cues = found
-    multi = bool(lesson.get("languages"))
+    step, cues, (store, output_name) = found
+    multi = bool(lesson.languages)
+    lesson_name = lesson.path.parent.name
 
     # narration.json's lexicon and [[shown|spoken]] are applied here; the studio
     # then applies its own pronunciation list on top.
     spoken = [spoken_text(c, s["lexicon"]) for c in cues]
     if args.dry_run:
-        print(f"  {step_dir.name}: {len(cues)} cues would be sent to the studio")
+        print(f"  {sid}: {len(cues)} cues would be sent to the studio")
         return False
 
     # Reuse the same studio output per step: unchanged sentences come from the
@@ -451,11 +420,11 @@ def narrate_step_studio(step_dir, lesson_dir, lesson, s, cache_dir, studio, args
         jobs = json.loads(jobs_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         jobs = {}
-    key = f"{lesson_dir.name}/{step_dir.name}" + (f"/{lang}" if multi else "")
-    step_title = meta.get("title", step_dir.name)
+    key = f"{lesson_name}/{sid}" + (f"/{lang}" if multi else "")
+    step_title = step.meta.get("title", sid)
     if isinstance(step_title, dict):
-        step_title = step_title.get(lang) or next(iter(step_title.values()), step_dir.name)
-    title = f"{lesson.get('title', lesson_dir.name)}, {step_title}" + (f" ({lang})" if multi else "")
+        step_title = step_title.get(lang) or next(iter(step_title.values()), sid)
+    title = f"{lesson.meta.get('title', lesson_name)}, {step_title}" + (f" ({lang})" if multi else "")
     payload = {
         "id": jobs.get(key),
         "engine": s["model"], "voice": s["voice"], "voiceLabel": s.get("voiceLabel", ""),
@@ -465,7 +434,7 @@ def narrate_step_studio(step_dir, lesson_dir, lesson, s, cache_dir, studio, args
     job = studio.call("POST", "/api/jobs", payload)
     jobs[key] = job["id"]
     jobs_path.write_text(json.dumps(jobs, indent=2), encoding="utf-8")
-    print(f"  {step_dir.name}: {len(cues)} cues sent to the studio (output {job['id']})")
+    print(f"  {sid}: {len(cues)} cues sent to the studio (output {job['id']})")
 
     started, last = time.time(), None
     while job["state"] in ("queued", "running"):
@@ -479,15 +448,16 @@ def narrate_step_studio(step_dir, lesson_dir, lesson, s, cache_dir, studio, args
             print(f"      generating {line}")
             last = line
     if job["state"] != "done":
-        die(f"the studio could not narrate {step_dir.name}: {job.get('error')}")
+        die(f"the studio could not narrate {sid}: {job.get('error')}")
     if len(job["lines"]) != len(cues):
-        die(f"the studio returned {len(job['lines'])} lines for {len(cues)} cues in {step_dir.name}")
+        die(f"the studio returned {len(job['lines'])} lines for {len(cues)} cues in {sid}")
 
-    audio_name, output_name = audio_target(lesson, meta, s, lang)
     audio = studio.call("GET", f"/files/{job['id']}/audio.mp3", raw=True, timeout=300)
-    (step_dir / output_name).write_bytes(audio)
+    output = lesson.path.parent / output_name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(audio)
     timings = [[l["start"], l["end"]] for l in job["lines"]]
-    finish_step(step_json_path, meta, lesson, vtt_path, cues, timings, job["result"]["duration"], audio_name, output_name)
+    finish_step(lesson, sid, lang, cues, timings, job["result"]["duration"], store, output_name)
 
     if not s.get("keepOutputs", True):
         studio.call("DELETE", f"/api/outputs/{job['id']}")
@@ -498,7 +468,7 @@ def narrate_step_studio(step_dir, lesson_dir, lesson, s, cache_dir, studio, args
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("lesson", help="lesson folder, for example lessons/clicker-button")
+    ap.add_argument("lesson", help="lesson folder or its lesson.md, for example lessons/clicker-button")
     ap.add_argument("--steps", nargs="+", help="only these step ids")
     ap.add_argument("--profile", help="profile from narration.json (overrides the lesson and the default)")
     ap.add_argument("--config", help="path to narration.json")
@@ -507,16 +477,21 @@ def main():
     ap.add_argument("--lang", nargs="+", help="only these languages of a multilingual lesson (default: all)")
     args = ap.parse_args()
 
-    lesson_dir = Path(args.lesson).resolve()
-    lesson_file = lesson_dir / "lesson.json"
+    lesson_file = Path(args.lesson).resolve()
+    if lesson_file.is_dir():
+        lesson_file = lesson_file / "lesson.md"
     if not lesson_file.exists():
         die(f"{lesson_file} not found")
-    lesson = json.loads(lesson_file.read_text())
+    try:
+        lesson = Lesson.load(lesson_file)
+    except LessonError as e:
+        die(str(e))
+    lesson_dir = lesson_file.parent
 
     config_path = find_config(lesson_dir, args.config)
     config = json.loads(config_path.read_text())
 
-    step_ids = lesson["steps"]
+    step_ids = [st.id for st in lesson.steps]
     if args.steps:
         unknown = [x for x in args.steps if x not in step_ids]
         if unknown:
@@ -526,7 +501,7 @@ def main():
     # A multilingual lesson is narrated once per language. A single-language
     # lesson still gets its language from "lang" (nl-BE -> nl), so the
     # languages section of narration.json applies to it too.
-    langs = lesson.get("languages") or []
+    langs = lesson.languages or []
     if langs:
         todo = args.lang or langs
         unknown = [x for x in todo if x not in langs]
@@ -535,18 +510,18 @@ def main():
     else:
         if args.lang:
             die("this lesson has no \"languages\"; add one with tools/add-language.py")
-        todo = [(lesson.get("lang") or "").split("-")[0].lower() or None]
+        todo = [(lesson.meta.get("lang") or "").split("-")[0].lower() or None]
 
     done = 0
     for lang in todo:
-        done += narrate_language(lesson_dir, lesson, config, config_path, step_ids, lang, args)
+        done += narrate_language(lesson, config, config_path, step_ids, lang, args)
     if not args.dry_run:
         print(f"Done: {done} step(s) narrated.")
 
 
-def narrate_language(lesson_dir, lesson, config, config_path, step_ids, lang, args) -> int:
-    multi = bool(lesson.get("languages"))
-    profile, s = resolve_settings(config, lesson, args.profile, lang)
+def narrate_language(lesson: Lesson, config, config_path, step_ids, lang, args) -> int:
+    multi = bool(lesson.languages)
+    profile, s = resolve_settings(config, lesson.meta, args.profile, lang)
 
     use_studio = s["engine"] == "studio"
     if not args.dry_run and not use_studio and not shutil.which("ffmpeg"):
@@ -568,16 +543,15 @@ def narrate_language(lesson_dir, lesson, config, config_path, step_ids, lang, ar
     cache_dir = cache_dir / profile
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    steps_dir = lesson_dir / lesson.get("stepsDir", "steps")
-    file_lang = lang if multi else None  # {lang} in file names only means something in a multilingual lesson
+    track = lang if multi else ""  # a single-language lesson has one track, ''
     language = f"language: {lang}, " if multi else ""
-    print(f"{lesson.get('title', lesson_dir.name)}  ({language}profile: {profile}, voice: {s.get('voice', '-')})")
+    print(f"{lesson.meta.get('title', lesson.path.parent.name)}  ({language}profile: {profile}, voice: {s.get('voice', '-')})")
     done = 0
     for sid in step_ids:
         if use_studio:
-            ok = narrate_step_studio(steps_dir / sid, lesson_dir, lesson, s, cache_dir, studio, args, file_lang)
+            ok = narrate_step_studio(lesson, sid, s, cache_dir, studio, args, track)
         else:
-            ok = narrate_step(steps_dir / sid, lesson, s, cache_dir, args, file_lang)
+            ok = narrate_step(lesson, sid, s, cache_dir, args, track)
         if ok:
             done += 1
     return done

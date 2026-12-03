@@ -1,22 +1,24 @@
 /*
  * Code Walkthrough Player
  *
- * Plays a lesson made of independent steps. Every step is its own folder with:
- *   step.json       title, timing and optional overrides
- *   code.<ext>      the full code as it should look at the END of the step
- *   audio.mp3       narration (optional)
- *   subtitles.vtt   WebVTT captions (optional, also used for timing and browser voice)
- *   explainer.md    text for the explainer panel (optional)
+ * Plays a lesson from one Markdown file, lesson.md (docs/briefs/lesson-md.md):
+ *   front matter        lesson settings, including the audio file pattern
+ *   # <step-id>         starts a step, with in it:
+ *     ```yaml step      title, timing and optional overrides
+ *     ```<lang> code    the full code as it should look at the END of the step
+ *     ```vtt subtitles  WebVTT captions (also used for timing and browser voice)
+ *     other text        the explainer
+ * Audio files stay separate, relative to lesson.md (for example audio/01-markup.mp3).
  *
  * The player diffs each step's code against the previous step and "types" the
  * difference while the step plays. A step with "transition": "morph" instead
  * moves the matching tokens from their old place to their new place, like a
  * slide morph, which also works between two languages (C# to JavaScript).
  * Because the editor state is a pure function of (step, time), you can seek
- * anywhere and swap any single file without touching the others.
+ * anywhere and change any single step without touching the others.
  *
  * Usage:
- *   CodePlayer.mount(document.getElementById('player'), 'lessons/clicker-button/');
+ *   CodePlayer.mount(document.getElementById('player'), 'lessons/clicker-button/lesson.md');
  */
 (function (global) {
   'use strict';
@@ -311,10 +313,11 @@
     function flushList() { if (list) { html.push('<' + list.tag + '>' + list.items.map(function (it) { return '<li>' + inlineMd(it) + '</li>'; }).join('') + '</' + list.tag + '>'); list = null; } }
     while (i < lines.length) {
       var line = lines[i], m;
-      if ((m = line.match(/^```(\w*)/))) {
+      if ((m = line.match(/^(`{3,}|~{3,})/))) {
         flushPara(); flushList();
+        var closeFence = new RegExp('^' + m[1].charAt(0) + '{' + m[1].length + ',}\\s*$');
         var code = []; i++;
-        while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+        while (i < lines.length && !closeFence.test(lines[i])) code.push(lines[i++]);
         html.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>');
         i++; continue;
       }
@@ -364,58 +367,396 @@
     });
   }
 
-  function join(base, file) {
-    return base.replace(/\/?$/, '/') + file;
+  // ---------------------------------------------------------------------------
+  // lesson.md: YAML subset and lesson structure. This mirrors
+  // tools/lessonmd.py (see docs/briefs/lesson-md.md); tools/test-player-parser.js
+  // checks that both parse every lesson the same way.
+  // ---------------------------------------------------------------------------
+
+  function LessonError(msg) {
+    var e = new Error(msg);
+    e.name = 'LessonError';
+    return e;
+  }
+
+  var YAML_INT = /^[-+]?[0-9]+$/;
+  var YAML_FLOAT = /^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/;
+
+  function resolvePlain(s) {
+    if (s === 'null' || s === 'Null' || s === 'NULL' || s === '~' || s === '') return null;
+    if (s === 'true' || s === 'True' || s === 'TRUE') return true;
+    if (s === 'false' || s === 'False' || s === 'FALSE') return false;
+    if (YAML_INT.test(s)) return parseInt(s, 10);
+    if (YAML_FLOAT.test(s)) return parseFloat(s);
+    return s;
+  }
+
+  // Parser for one line's value: a scalar or a flow collection.
+  function inlineParser(s, where) {
+    var p = { i: 0 };
+    function fail(msg) { throw LessonError(where + ': ' + msg); }
+    function ws() { while (p.i < s.length && (s[p.i] === ' ' || s[p.i] === '\t')) p.i++; }
+    function value(flow) {
+      ws();
+      var c = s.charAt(p.i);
+      if (c === '[') return seq();
+      if (c === '{') return map();
+      if (c === '"') return dbl();
+      if (c === "'") return sgl();
+      return plain(flow, false);
+    }
+    function dbl() {
+      var j = p.i + 1;
+      while (j < s.length) {
+        if (s[j] === '\\') { j += 2; continue; }
+        if (s[j] === '"') break;
+        j++;
+      }
+      if (j >= s.length) fail('unterminated double-quoted string');
+      var v;
+      try { v = JSON.parse(s.slice(p.i, j + 1)); } catch (e) { fail('invalid escape in double-quoted string'); }
+      p.i = j + 1;
+      return v;
+    }
+    function sgl() {
+      var out = '', j = p.i + 1;
+      for (;;) {
+        if (j >= s.length) fail('unterminated single-quoted string');
+        if (s[j] === "'") {
+          if (s[j + 1] === "'") { out += "'"; j += 2; continue; }
+          break;
+        }
+        out += s[j++];
+      }
+      p.i = j + 1;
+      return out;
+    }
+    function plain(flow, key) {
+      var start = p.i;
+      while (p.i < s.length) {
+        var c = s[p.i], nxt = s.charAt(p.i + 1);
+        if (c === '#' && p.i > start && (s[p.i - 1] === ' ' || s[p.i - 1] === '\t')) break;
+        if (c === ':' && (nxt === '' || nxt === ' ' || nxt === '\t' || (flow && ',]}'.indexOf(nxt) >= 0))) break;
+        if (flow && ',]}'.indexOf(c) >= 0) break;
+        if (flow && key && '[{'.indexOf(c) >= 0) break;
+        p.i++;
+      }
+      var raw = s.slice(start, p.i).trim();
+      return key ? raw : resolvePlain(raw);
+    }
+    function key() {
+      ws();
+      var c = s.charAt(p.i);
+      var k = c === '"' ? dbl() : c === "'" ? sgl() : plain(true, true);
+      ws();
+      if (s.charAt(p.i) !== ':') fail("expected ':' after key '" + k + "'");
+      if (k === '__proto__') fail("'__proto__' cannot be used as a key");
+      p.i++;
+      return k;
+    }
+    function seq() {
+      p.i++;
+      var out = [];
+      ws();
+      if (s.charAt(p.i) === ']') { p.i++; return out; }
+      for (;;) {
+        out.push(value(true));
+        ws();
+        var c = s.charAt(p.i++);
+        if (c === ']') return out;
+        if (c !== ',') fail("expected ',' or ']' in a [...] list");
+      }
+    }
+    function map() {
+      p.i++;
+      var out = {};
+      ws();
+      if (s.charAt(p.i) === '}') { p.i++; return out; }
+      for (;;) {
+        var k = key();
+        out[k] = value(true);
+        ws();
+        var c = s.charAt(p.i++);
+        if (c === '}') return out;
+        if (c !== ',') fail("expected ',' or '}' in a {...} mapping");
+      }
+    }
+    function end() {
+      ws();
+      var rest = s.slice(p.i);
+      if (rest && rest.charAt(0) !== '#') fail("unexpected text '" + rest + "'");
+    }
+    return { value: value, key: key, end: end, rest: function () { return s.slice(p.i); } };
+  }
+
+  function yamlIsItem(line) {
+    var t = line.replace(/^ +/, '');
+    return t === '-' || t.indexOf('- ') === 0;
+  }
+
+  // Parse the YAML subset of lesson.md: block mappings, '-' lists, flow
+  // collections, quoted and plain scalars, | blocks and comments.
+  function parseYaml(text, where, firstLine) {
+    where = where || 'YAML';
+    var base = (firstLine || 1) - 1;
+    var lines = text.replace(/\r/g, '').split('\n');
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    var pos = 0;
+
+    function spaces(line) { return line.length - line.replace(/^ +/, '').length; }
+    function indent(k) {
+      var n = spaces(lines[k]);
+      if (lines[k].charAt(n) === '\t') throw LessonError(where + ', line ' + (base + k + 1) + ': tabs are not allowed for indentation in YAML');
+      return n;
+    }
+    function significant(line) { var t = line.trim(); return !!t && t.charAt(0) !== '#'; }
+    function skip() { while (pos < lines.length && !significant(lines[pos])) pos++; }
+    function inline(s, ln) {
+      var p = inlineParser(s, where + ', line ' + (base + ln + 1));
+      var v = p.value(false);
+      p.end();
+      return v;
+    }
+    function blockScalar(header, parent, ln) {
+      var m = /^\|([-+]?)\s*(#.*)?$/.exec(header);
+      if (!m) throw LessonError(where + ', line ' + (base + ln + 1) + ': only literal block scalars (|, |-, |+) are supported');
+      var body = [], ind = null;
+      while (pos < lines.length) {
+        var line = lines[pos];
+        if (line.trim()) {
+          var n = spaces(line);
+          if (ind === null) {
+            if (n <= parent) break;
+            ind = n;
+          } else if (n < ind) break;
+          body.push(line.slice(ind));
+        } else {
+          body.push('');
+        }
+        pos++;
+      }
+      var all = body.join('\n'), core = all.replace(/\n+$/, '');
+      if (m[1] === '-') return core;
+      if (m[1] === '+') return body.length ? all + '\n' : '';
+      return core ? core + '\n' : '';
+    }
+    function valueAfter(rest, parent, ln) {
+      rest = rest.trim();
+      if (/^[|>]/.test(rest)) return blockScalar(rest, parent, ln);
+      if (rest && rest.charAt(0) !== '#') return inline(rest, ln);
+      skip();
+      if (pos < lines.length) {
+        var n = indent(pos);
+        if (n > parent || (n === parent && yamlIsItem(lines[pos]))) return block(n);
+      }
+      return null;
+    }
+    function block(ind) {
+      skip();
+      if (pos < lines.length && yamlIsItem(lines[pos])) return sequence(ind);
+      return mapping(ind);
+    }
+    function sequence(ind) {
+      var out = [];
+      for (;;) {
+        skip();
+        if (pos >= lines.length || indent(pos) !== ind || !yamlIsItem(lines[pos])) return out;
+        var ln = pos, rest = lines[pos].trim().slice(1);
+        pos++;
+        if (/^\s*[^\s"'\[{][^:]*:(\s|$)/.test(rest)) {
+          throw LessonError(where + ', line ' + (base + ln + 1) + ": mappings inside a '-' list are not supported");
+        }
+        out.push(valueAfter(rest, ind, ln));
+      }
+    }
+    function mapping(ind) {
+      var out = {};
+      for (;;) {
+        skip();
+        if (pos >= lines.length) return out;
+        var n = indent(pos);
+        if (n < ind || (n === ind && yamlIsItem(lines[pos]))) return out;
+        if (n > ind) throw LessonError(where + ', line ' + (base + pos + 1) + ': unexpected indentation');
+        var ln = pos;
+        var p = inlineParser(lines[pos].slice(n), where + ', line ' + (base + ln + 1));
+        var k = p.key();
+        if (Object.prototype.hasOwnProperty.call(out, k)) throw LessonError(where + ', line ' + (base + ln + 1) + ": duplicate key '" + k + "'");
+        pos++;
+        out[k] = valueAfter(p.rest(), ind, ln);
+      }
+    }
+
+    skip();
+    if (pos >= lines.length) return null;
+    var result = block(indent(pos));
+    skip();
+    if (pos < lines.length) throw LessonError(where + ', line ' + (base + pos + 1) + ': unexpected indentation');
+    return result;
+  }
+
+  var LESSON_ROLES = ['step', 'code', 'subtitles'];
+  var STEP_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+  var LANG_MARK = /^<!--\s*lang:\s*([A-Za-z0-9_-]+)\s*-->\s*$/;
+  var FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
+  var HEADING_1 = /^#(?:\s+(.*?))?\s*$/;
+
+  // lesson.md -> { meta, languages, defaultLanguage, steps: [{ id, meta, code,
+  // tracks: { <lang>: { subtitles, explainer } } }] }. A single-language lesson
+  // has one track with the key ''. Code, subtitles and explainer are null when
+  // the step does not have them.
+  function parseLesson(text, where) {
+    where = where || 'lesson.md';
+    if (text.charAt(0) === '\ufeff') text = text.slice(1); // UTF-8 BOM (fetch() drops it already)
+    var lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    function fail(i, msg) { throw LessonError(where + ', line ' + (i + 1) + ': ' + msg); }
+    var meta = {}, body = 0, i, j;
+    if (lines.length && lines[0].replace(/\s+$/, '') === '---') {
+      var close = -1;
+      for (j = 1; j < lines.length; j++) {
+        var t = lines[j].replace(/\s+$/, '');
+        if (t === '---' || t === '...') { close = j; break; }
+      }
+      if (close < 0) fail(0, "the front matter has no closing '---'");
+      var fm = parseYaml(lines.slice(1, close).join('\n'), where, 2);
+      if (fm !== null && (typeof fm !== 'object' || Array.isArray(fm))) fail(1, 'the front matter must be a mapping (key: value)');
+      meta = fm || {};
+      body = close + 1;
+    }
+    var langs = meta.languages || null;
+    if (langs !== null && !(Array.isArray(langs) && langs.every(function (x) { return typeof x === 'string'; }))) {
+      fail(0, 'languages must be a list, for example [nl, en]');
+    }
+    if (langs && !langs.length) langs = null;
+    var defaultLanguage = langs ? meta.defaultLanguage || langs[0] : '';
+    if (langs && langs.indexOf(defaultLanguage) < 0) fail(0, "defaultLanguage '" + defaultLanguage + "' is not in languages");
+    function checkLang(i, lang) {
+      if (!langs) { if (lang) fail(i, "language '" + lang + "' used, but the lesson has no 'languages' in its front matter"); }
+      else if (langs.indexOf(lang) < 0) fail(i, "language '" + lang + "' is not in languages [" + langs.join(', ') + ']');
+    }
+
+    var steps = [], step = null, lang = defaultLanguage;
+    function track(l) { return step.tracks[l] || (step.tracks[l] = { subtitles: null, hasSubtitles: false, prose: [] }); }
+    i = body;
+    while (i < lines.length) {
+      var line = lines[i], m = FENCE_OPEN.exec(line);
+      if (m) {
+        var fence = m[1], info = m[2].split(/\s+/).filter(Boolean);
+        var closeRe = new RegExp('^' + (fence[0] === '`' ? '`' : '~') + '{' + fence.length + ',}\\s*$');
+        j = i + 1;
+        while (j < lines.length && !closeRe.test(lines[j])) j++;
+        var role = info.length >= 2 && LESSON_ROLES.indexOf(info[1]) >= 0 ? info[1] : null;
+        if (j >= lines.length) fail(i, 'the ' + (role || 'fenced') + ' block is not closed (missing ' + fence + ')');
+        if (role) {
+          if (!step) fail(i, 'a ' + role + " block must be inside a step (after '# step-id')");
+          var content = lines.slice(i + 1, j).join('\n');
+          if (role === 'step') {
+            if (step.hasMeta) fail(i, 'step ' + step.id + ' has two step blocks');
+            var sm = parseYaml(content, where, i + 2);
+            if (sm !== null && (typeof sm !== 'object' || Array.isArray(sm))) fail(i + 1, 'a step block must be a mapping (key: value)');
+            step.meta = sm || {};
+            step.hasMeta = true;
+          } else if (role === 'code') {
+            if (step.code !== null) fail(i, 'step ' + step.id + ' has two code blocks');
+            step.code = content;
+          } else {
+            var tl = info.length >= 3 ? info[2] : lang;
+            checkLang(i, tl);
+            var tr = track(tl);
+            if (tr.hasSubtitles) fail(i, 'step ' + step.id + ' has two subtitle blocks' + (tl ? " for '" + tl + "'" : ''));
+            tr.subtitles = content;
+            tr.hasSubtitles = true;
+          }
+        } else if (step) {
+          Array.prototype.push.apply(track(lang).prose, lines.slice(i, j + 1));
+        }
+        i = j + 1;
+        continue;
+      }
+      var h = HEADING_1.exec(line);
+      if (h) {
+        var sid = (h[1] || '').trim();
+        if (!STEP_ID.test(sid)) {
+          fail(i, "'" + line + "': a level-1 heading starts a step and holds only its id, for example '# 02-style' (letters, digits, '-', '_', '.')");
+        }
+        if (steps.some(function (x) { return x.id === sid; })) fail(i, "step id '" + sid + "' is used twice");
+        step = { id: sid, meta: {}, hasMeta: false, code: null, tracks: {} };
+        lang = defaultLanguage;
+        steps.push(step);
+      } else if ((m = LANG_MARK.exec(line))) {
+        lang = m[1];
+        checkLang(i, lang);
+      } else if (step) {
+        track(lang).prose.push(line);
+      }
+      i++;
+    }
+    return {
+      meta: meta, languages: langs, defaultLanguage: defaultLanguage,
+      steps: steps.map(function (s) {
+        var tracks = {};
+        Object.keys(s.tracks).forEach(function (l) {
+          var tr = s.tracks[l], text = tr.prose.join('\n').replace(/^\n+|\n+$/g, '');
+          tracks[l] = { subtitles: tr.subtitles, explainer: text.trim() ? text : null };
+        });
+        return { id: s.id, meta: s.meta, code: s.code, tracks: tracks };
+      })
+    };
   }
 
   // ---------------------------------------------------------------------------
   // Lesson loading
   // ---------------------------------------------------------------------------
 
-  var FILE_DEFAULTS = { code: 'code.txt', audio: null, subtitles: 'subtitles.vtt', explainer: 'explainer.md' };
+  // `src` is the URL of a lesson.md; a folder URL ending in '/' means its lesson.md.
+  function lessonUrl(src) {
+    return /\/$/.test(src) ? src + 'lesson.md' : src;
+  }
 
-  function loadLesson(base) {
-    return fetch(join(base, 'lesson.json')).then(function (r) {
-      if (!r.ok) throw new Error('Could not load ' + join(base, 'lesson.json') + ' (HTTP ' + r.status + ')');
-      return r.json();
-    }).then(function (lesson) {
-      var files = Object.assign({}, FILE_DEFAULTS, lesson.files || {});
-      var stepsDir = lesson.stepsDir || 'steps';
-      // Multilingual lessons list their languages; file names with {lang}
-      // then load once per language. A lesson without languages has a single
-      // track with the key ''.
-      var languages = lesson.languages && lesson.languages.length ? lesson.languages : null;
+  function loadLesson(src) {
+    var url = lessonUrl(src);
+    var pageBase = typeof document !== 'undefined' && document.baseURI ? document.baseURI : 'http://localhost/';
+    var absolute = new URL(url, pageBase).href;
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('Could not load ' + url + ' (HTTP ' + r.status + ')');
+      return r.text();
+    }).then(function (text) {
+      var parsed = parseLesson(text, url);
+      var lesson = parsed.meta;
+      if (!parsed.steps.length) throw LessonError(url + ": the lesson has no steps (a step starts with '# step-id')");
+      // Multilingual lessons list their languages; each step then has one
+      // track per language. A lesson without languages has a single track
+      // with the key ''.
+      var languages = parsed.languages;
       var trackLangs = languages || [''];
-      var texts = {}, audios = {};
-      function text(url) { return texts[url] || (texts[url] = fetchText(url)); }
-      function audio(url) { return audios[url] || (audios[url] = loadAudio(url)); }
-      function named(file, lang) { return lang ? file.replace(/\{lang\}/g, lang) : file; }
-      return Promise.all(lesson.steps.map(function (id) {
-        var dir = join(join(base, stepsDir), id);
-        return fetch(join(dir, 'step.json'))
-          .then(function (r) { return r.ok ? r.json() : {}; })
-          .catch(function () { return {}; })
-          .then(function (meta) {
-            var f = Object.assign({}, files, meta.files || {});
-            return Promise.all([f.code ? fetchText(join(dir, f.code)) : null].concat(trackLangs.map(function (lang) {
-              return Promise.all([
-                f.subtitles ? text(join(dir, named(f.subtitles, lang))) : null,
-                f.explainer ? text(join(dir, named(f.explainer, lang))) : null,
-                f.audio ? audio(join(dir, named(f.audio, lang))) : null
-              ]).then(function (r) {
-                return { lang: lang, cues: parseVTT(r[0]), explainer: r[1], audio: r[2], found: r[0] != null || r[2] != null };
-              });
-            }))).then(function (res) {
-              var tracks = {};
-              res.slice(1).forEach(function (tr) { tracks[tr.lang] = tr; });
-              return {
-                id: id, dir: dir, meta: meta, files: f,
-                code: normalizeCode(res[0]),
-                codeMissing: res[0] == null,
-                tracks: tracks
-              };
-            });
+      var audios = {};
+      function audio(path) {
+        var abs = new URL(path, absolute).href; // relative to lesson.md, not to the page
+        return audios[abs] || (audios[abs] = loadAudio(abs));
+      }
+      return Promise.all(parsed.steps.map(function (st) {
+        var meta = st.meta;
+        var template = 'audio' in meta ? meta.audio : lesson.audio;
+        return Promise.all(trackLangs.map(function (lang) {
+          var t = st.tracks[lang];
+          var path = template ? template.replace(/\{step\}/g, st.id) : null;
+          if (path && lang) path = path.replace(/\{lang\}/g, lang);
+          return (path ? audio(path) : Promise.resolve(null)).then(function (a) {
+            var subtitles = t ? t.subtitles : null;
+            return {
+              lang: lang, cues: parseVTT(subtitles), explainer: t ? t.explainer : null, audio: a,
+              found: subtitles != null || a != null
+            };
           });
+        })).then(function (res) {
+          var tracks = {};
+          res.forEach(function (tr) { tracks[tr.lang] = tr; });
+          return {
+            id: st.id, source: url + '#' + st.id, meta: meta,
+            code: normalizeCode(st.code),
+            codeMissing: st.code == null,
+            tracks: tracks
+          };
+        });
       })).then(function (steps) {
         var prev = normalizeCode(lesson.starterCode || '');
         var tabSize = lesson.tabSize || 2;
@@ -712,21 +1053,23 @@
       '</div>' +
     '</aside>';
 
-  function mount(root, base, options) {
+  // `src`: URL of the lesson.md (relative to the page), or of its folder ending in '/'.
+  function mount(root, src, options) {
     options = options || {};
     root.classList.add('cp');
     root.innerHTML = '<div class="cp-loading">Loading lesson&hellip;</div>';
 
-    return loadLesson(base).then(function (data) {
-      build(root, base, data, options);
+    return loadLesson(src).then(function (data) {
+      build(root, data, options);
     }).catch(function (err) {
       root.innerHTML = '<div class="cp-error"><strong>The lesson could not be loaded.</strong><br>' + esc(err.message) +
-        '<br><span>If you opened the file directly from disk, serve the folder instead, for example with <code>python3 -m http.server</code>.</span></div>';
+        (err.name === 'LessonError' ? '' :
+          '<br><span>If you opened the file directly from disk, serve the folder instead, for example with <code>python3 -m http.server</code>.</span>') + '</div>';
       throw err;
     });
   }
 
-  function build(root, base, data, options) {
+  function build(root, data, options) {
     var lesson = data.lesson, steps = data.steps;
     root.innerHTML = TEMPLATE;
     var $ = function (sel) { return root.querySelector(sel); };
@@ -1184,7 +1527,7 @@
       var own = s.tracks[lang], explainer = own && own.explainer != null ? own.explainer : s.tracks[data.defaultLanguage].explainer;
       el.md.innerHTML = explainer ? renderMarkdown(explainer) : '<p class="cp-muted">This step has no explainer text.</p>';
       el.md.scrollTop = 0;
-      el.source.textContent = s.dir.replace(/\/?$/, '/');
+      el.source.textContent = s.source;
       stepItems.forEach(function (li, i) {
         li.classList.toggle('cp-current', i === state.step);
         li.classList.toggle('cp-done', i < state.step);
@@ -1389,7 +1732,8 @@
 
   global.CodePlayer = {
     mount: mount,
+    parseLesson: parseLesson,
     // exposed for tests and tooling
-    _internal: { diff: diff, opsCost: opsCost, stateAt: stateAt, parseVTT: parseVTT, renderMarkdown: renderMarkdown, normalizeCode: normalizeCode, tokenize: tokenize, buildMorph: buildMorph, loadLesson: loadLesson, useLanguage: useLanguage, trackFor: trackFor }
+    _internal: { diff: diff, opsCost: opsCost, stateAt: stateAt, parseVTT: parseVTT, renderMarkdown: renderMarkdown, normalizeCode: normalizeCode, tokenize: tokenize, buildMorph: buildMorph, loadLesson: loadLesson, parseYaml: parseYaml, useLanguage: useLanguage, trackFor: trackFor }
   };
 })(typeof window !== 'undefined' ? window : globalThis);

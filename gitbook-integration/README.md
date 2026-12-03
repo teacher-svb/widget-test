@@ -61,7 +61,7 @@ npx gitbook integration dev    # live-reload against your GitBook organization
 
 | Piece | What it does |
 |---|---|
-| `src/index.tsx` | The block: reads the Player URL from the installation settings, fetches `lessons/index.json` and the lesson's `lesson.json` for the pickers, renders the `webframe` |
+| `src/index.tsx` | The block: reads the Player URL from the installation settings, fetches `lessons/index.json` and the languages from the lesson's `lesson.md` front matter for the pickers, renders the `webframe` |
 | `embed.html` (in `code-walkthrough/`) | Player only, configured by query parameters. Reports its height to GitBook with `@webframe.resize`, so the block always fits the player |
 | `?theme=` | The block passes GitBook's light or dark theme on to the player |
 

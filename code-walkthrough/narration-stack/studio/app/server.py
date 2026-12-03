@@ -28,6 +28,7 @@ from pathlib import Path
 
 import core
 from core import StudioError
+from lessonmd import Lesson, LessonError, subtitles_block
 from engines import describe, load_engines
 
 PORT = int(os.environ.get("PORT", "8080"))
@@ -296,61 +297,63 @@ def lessons_root():
     return LESSONS if LESSONS.is_dir() else None
 
 
+def title_in(value, lesson, fallback):
+    """A step or lesson title, which can be { nl: ..., en: ... }, in the lesson's default language."""
+    if isinstance(value, dict):
+        return value.get(lesson.default_language) or next(iter(value.values()), fallback)
+    return value or fallback
+
+
 def list_lessons():
     root = lessons_root()
     if not root:
         return []
     found = []
-    for lj in sorted(root.glob("**/lesson.json")):
-        rel = lj.parent.relative_to(root)
+    for lm in sorted(root.glob("**/lesson.md")):
+        rel = lm.parent.relative_to(root)
         if len(rel.parts) > 4 or any(p.startswith(".") for p in rel.parts):
             continue
         try:
-            data = json.loads(lj.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            lesson = Lesson.load(lm)
+        except (OSError, LessonError):
             continue
-        steps_dir = lj.parent / data.get("stepsDir", "steps")
+        lang = lesson.default_language
         steps = []
-        for sid in data.get("steps", []):
-            meta = {}
-            sj = steps_dir / sid / "step.json"
-            if sj.exists():
-                try:
-                    meta = json.loads(sj.read_text(encoding="utf-8"))
-                except ValueError:
-                    meta = {}
-            files = {**data.get("files", {}), **meta.get("files", {})}
-            audio = files.get("audio")
-            steps.append({"id": sid, "title": meta.get("title", sid),
-                          "hasAudio": bool(audio and (steps_dir / sid / audio).exists())})
-        found.append({"id": str(rel), "title": data.get("title", str(rel)), "steps": steps})
+        for st in lesson.steps:
+            audio = lesson.audio_path(st, lang)
+            steps.append({"id": st.id, "title": title_in(st.meta.get("title"), lesson, st.id),
+                          "hasAudio": bool(audio and (lm.parent / audio).exists())})
+        found.append({"id": str(rel), "title": title_in(lesson.meta.get("title"), lesson, str(rel)), "steps": steps})
     return found
 
 
-def lesson_step_dir(lesson_id, step_id):
+def lesson_step(lesson_id, step_id):
+    """The lesson and the step; the studio works in the lesson's default language."""
     root = lessons_root()
     if not root:
         raise StudioError("No lessons folder is mounted", 404)
     lesson_dir = (root / lesson_id).resolve()
     if root.resolve() not in lesson_dir.parents and lesson_dir != root.resolve():
         raise StudioError("Invalid lesson", 404)
-    lj = lesson_dir / "lesson.json"
-    if not lj.exists():
+    lm = lesson_dir / "lesson.md"
+    if not lm.exists():
         raise StudioError("Lesson not found", 404)
-    lesson = json.loads(lj.read_text(encoding="utf-8"))
-    if step_id not in lesson.get("steps", []):
+    try:
+        lesson = Lesson.load(lm)
+    except LessonError as e:
+        raise StudioError(str(e), 422)
+    if not any(st.id == step_id for st in lesson.steps):
         raise StudioError("Step not found", 404)
-    return lesson, lesson_dir / lesson.get("stepsDir", "steps") / step_id
+    return lesson, lesson.step(step_id)
 
 
 def lesson_step_text(lesson_id, step_id):
-    lesson, step_dir = lesson_step_dir(lesson_id, step_id)
-    meta = json.loads((step_dir / "step.json").read_text(encoding="utf-8")) if (step_dir / "step.json").exists() else {}
-    files = {**lesson.get("files", {}), **meta.get("files", {})}
-    vtt = step_dir / (files.get("subtitles") or "subtitles.vtt")
-    cues = core.parse_vtt(vtt.read_text(encoding="utf-8")) if vtt.exists() else []
-    return {"lesson": lesson.get("title"), "step": meta.get("title", step_id), "text": "\n".join(cues),
-            "lang": lesson.get("lang")}
+    lesson, step = lesson_step(lesson_id, step_id)
+    tr = step.tracks.get(lesson.default_language)
+    cues = core.parse_vtt(tr.subtitles) if tr and tr.subtitles else []
+    return {"lesson": title_in(lesson.meta.get("title"), lesson, lesson_id),
+            "step": title_in(step.meta.get("title"), lesson, step_id), "text": "\n".join(cues),
+            "lang": lesson.meta.get("lang")}
 
 
 def match_owner(path, like):
@@ -365,34 +368,43 @@ def save_to_lesson(job_id, lesson_id, step_id):
     job = read_job(job_id)
     if job.get("state") != "done":
         raise StudioError("Generate the audio first", 409)
-    lesson, step_dir = lesson_step_dir(lesson_id, step_id)
-    step_json = step_dir / "step.json"
-    meta = json.loads(step_json.read_text(encoding="utf-8")) if step_json.exists() else {}
-    files = {**lesson.get("files", {}), **meta.get("files", {})}
-    audio_name = "audio.mp3"
-    vtt_name = files.get("subtitles") or "subtitles.vtt"
-    d = out_dir(job_id)
+    lesson, step = lesson_step(lesson_id, step_id)
+    lang = lesson.default_language
+    # The lesson's audio pattern, or audio/{step}.mp3 added to its front matter.
+    try:
+        target = lesson.audio_target(step, lang)
+    except LessonError as e:
+        raise StudioError(str(e), 422)
+    if target is None:
+        raise StudioError("This step has audio: null in lesson.md, so it plays no audio. Remove that line first.", 422)
+    store, audio_rel = target
+    lesson_dir = lesson.path.parent
+    audio_path = (lesson_dir / audio_rel).resolve()
+    if lesson_dir.resolve() not in audio_path.parents:
+        raise StudioError("The audio path must stay inside the lesson folder", 422)
+    audio_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(out_dir(job_id) / "audio.mp3", audio_path)
 
-    shutil.copyfile(d / "audio.mp3", step_dir / audio_name)
-    timings = [[l["start"], l["end"]] for l in job["lines"]]
     # Lesson subtitles keep the [[shown|spoken]] markup; the player understands it.
-    (step_dir / vtt_name).write_text(core.build_vtt([l["cue"] for l in job["lines"]], timings,
-                                                    job["result"]["duration"]), encoding="utf-8")
-    if lesson.get("files", {}).get("audio") != audio_name and meta.get("files", {}).get("audio") != audio_name:
-        meta.setdefault("files", {})["audio"] = audio_name
-        step_json.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    for f in (step_dir / audio_name, step_dir / vtt_name, step_json):
-        if f.exists():
-            match_owner(f, step_dir)
+    timings = [[l["start"], l["end"]] for l in job["lines"]]
+    total = job["result"]["duration"]
+    shown = [[a, max(b, timings[i + 1][0] if i + 1 < len(timings) else total)] for i, (a, b) in enumerate(timings)]
+    lesson.set_subtitles(step, lang, subtitles_block([l["cue"] for l in job["lines"]], shown))
+    if store:
+        lesson.set_meta("audio", store)
+    lesson.save()
+    for f in (audio_path.parent, audio_path, lesson.path):
+        match_owner(f, lesson_dir)
 
-    typing = meta.get("typing", {})
+    typing = lesson.step(step_id).meta.get("typing", {})
     warning = None
     if ("start" in typing or "end" in typing) and "fromCue" not in typing:
-        warning = ("This step times its typing in seconds. Switch step.json to "
-                   "\"typing\": {\"fromCue\": n, \"toCue\": m} so it follows the new audio.")
+        warning = ("This step times its typing in seconds. Switch its step block to "
+                   "typing: { fromCue: n, toCue: m } so it follows the new audio.")
     job["savedTo"] = {"lesson": lesson_id, "step": step_id, "at": datetime.now().isoformat(timespec="seconds")}
     write_job(job)
-    return {"ok": True, "warning": warning, "path": str(step_dir.relative_to(lessons_root()))}
+    return {"ok": True, "warning": warning,
+            "path": f"{lesson.path.relative_to(lessons_root())}#{step_id}"}
 
 
 # ---------------------------------------------------------------------------
