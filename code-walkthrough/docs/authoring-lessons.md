@@ -257,5 +257,6 @@ For a lesson that converts code from one language to another, add: "Use transiti
   ```
 
   A lesson on another domain also works if that server sends CORS headers (`Access-Control-Allow-Origin`) for `lesson.md` and the audio.
-- **In an iframe, LMS or GitBook**: `embed.html?lesson=<id>` plays `lessons/<id>/lesson.md` from the player's own host, so the lesson must be in that host's `lessons/` folder and `lessons/index.json`. Pointing `embed.html` at a lesson hosted elsewhere is planned, not available yet.
+- **In an iframe or LMS**: `embed.html?src=<url>` plays the `lesson.md` at that https URL (URL-encoded), for example `https://raw.githubusercontent.com/<user>/<repo>/main/lessons/<id>/lesson.md`. The lesson can live in your own repository; its host must send CORS headers, as `raw.githubusercontent.com` does. `embed.html?lesson=<id>` plays `lessons/<id>/lesson.md` from the player's own host instead.
+- **In GitBook**: insert the *Code walkthrough* block and paste the https URL of the `lesson.md` into its *Lesson URL* field, or paste the link straight into the page. See `gitbook-integration/README.md`.
 - **Checking in CI**: run `python3 tools/lessonmd.py` on every `lesson.md`; it exits with an error on a broken file.

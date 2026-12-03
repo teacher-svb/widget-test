@@ -482,11 +482,15 @@ The second argument is the URL of the lesson.md, relative to the page; audio pat
 ```html
 <iframe src="https://your-host/code-walkthrough/embed.html?lesson=clicker-button"
         style="width: 100%; height: 1120px; border: 0"></iframe>
+
+<iframe src="https://your-host/code-walkthrough/embed.html?src=https%3A%2F%2Fraw.githubusercontent.com%2Fuser%2Frepo%2Fmain%2Flessons%2Fmy-lesson%2Flesson.md"
+        style="width: 100%; height: 1120px; border: 0"></iframe>
 ```
 
 | Parameter | Meaning |
 |---|---|
-| `lesson` | Lesson id: plays `lessons/<id>/lesson.md` (required). `embed.html#<lesson-id>` also works |
+| `lesson` | Lesson id: plays `lessons/<id>/lesson.md` from the player's own host. `embed.html#<lesson-id>` also works |
+| `src` | Instead of `lesson`: the https URL of a `lesson.md` anywhere, for example on `raw.githubusercontent.com`. Its host must allow other sites to read it (CORS); audio paths are relative to that URL. URL-encode it in links |
 | `lang` | Audio language of a multilingual lesson |
 | `sub` | Subtitle language, or `off` |
 | `typing` | `1`, `2` or `instant` |
@@ -497,7 +501,7 @@ When the content column is narrower than 900px the player stacks the explainer u
 
 ### In GitBook
 
-GitBook pages can't run your own scripts, so the player goes in through a custom block: a small GitBook integration that renders `embed.html` in a frame and gives editors a lesson picker. See [../gitbook-integration/README.md](../gitbook-integration/README.md).
+GitBook pages can't run your own scripts, so the player goes in through a custom block: a small GitBook integration that renders `embed.html` in a frame. Editors paste the URL of a `lesson.md` into the block. See [../gitbook-integration/README.md](../gitbook-integration/README.md).
 
 ## Keyboard
 

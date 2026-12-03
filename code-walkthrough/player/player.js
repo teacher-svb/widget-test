@@ -1063,8 +1063,9 @@
       build(root, data, options);
     }).catch(function (err) {
       root.innerHTML = '<div class="cp-error"><strong>The lesson could not be loaded.</strong><br>' + esc(err.message) +
-        (err.name === 'LessonError' ? '' :
-          '<br><span>If you opened the file directly from disk, serve the folder instead, for example with <code>python3 -m http.server</code>.</span>') + '</div>';
+        // The "serve the folder" hint only helps when the page itself was opened from disk.
+        (err.name !== 'LessonError' && typeof location !== 'undefined' && location.protocol === 'file:' ?
+          '<br><span>The page was opened directly from disk. Serve the folder instead, for example with <code>python3 -m http.server</code>.</span>' : '') + '</div>';
       throw err;
     });
   }

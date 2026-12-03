@@ -7,7 +7,9 @@
 <!--
   Player only, for embedding in an iframe (GitBook custom block, LMS, another site).
 
-  embed.html?lesson=<id>                lesson id: plays lessons/<id>/lesson.md (required)
+  embed.html?lesson=<id>                lesson id: plays lessons/<id>/lesson.md
+  embed.html?src=<url>                  or: plays the lesson.md at this https URL (any host
+                                        that sends CORS headers, e.g. raw.githubusercontent.com)
             &lang=en                    audio language (multilingual lessons)
             &sub=nl | off               subtitle language
             &typing=1 | 2 | instant     typing speed
@@ -89,11 +91,29 @@
     }
   }
 
+  // ?src=<url>: a lesson.md anywhere, over https (http only for localhost, to test).
+  // Its audio paths are relative to that URL. Code of the lesson only runs in the
+  // player's sandboxed preview.
+  var src = params.get('src');
+  if (src) {
+    var url = null;
+    try { url = new URL(src); } catch (e) { /* not a URL */ }
+    var local = url && url.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+    if (!url || (url.protocol !== 'https:' && !local)) {
+      root.innerHTML = '<div class="cp-error"><strong>This lesson URL cannot be used.</strong><br>' +
+        '<code>src</code> must be a full https address of a lesson.md, for example ' +
+        '<code>embed.html?src=https://raw.githubusercontent.com/&lt;user&gt;/&lt;repo&gt;/main/lessons/x/lesson.md</code>.</div>';
+      ready();
+      return;
+    }
+  }
+
   // Lesson ids are folder names in lessons/. Refuse anything else, so the URL cannot point
   // the player at another path or another origin.
-  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(lesson || '')) {
+  if (!src && !/^[a-z0-9][a-z0-9_-]*$/i.test(lesson || '')) {
     root.innerHTML = '<div class="cp-error"><strong>No lesson selected.</strong><br>' +
-      'Add <code>?lesson=&lt;lesson-id&gt;</code> to the URL, for example <code>embed.html?lesson=clicker-button</code>.</div>';
+      'Add <code>?lesson=&lt;lesson-id&gt;</code> to the URL, for example <code>embed.html?lesson=clicker-button</code>, ' +
+      'or <code>?src=</code> with the https address of a lesson.md.</div>';
     ready();
     return;
   }
@@ -106,7 +126,7 @@
   if (typing === 'instant') options.typingSpeed = 'instant';
   if (params.has('pause')) options.pauseAfterStep = params.get('pause') !== '0';
 
-  CodePlayer.mount(root, 'lessons/' + lesson + '/lesson.md', options)
+  CodePlayer.mount(root, src ? url.href : 'lessons/' + lesson + '/lesson.md', options)
     .catch(function () { /* the player shows its own error */ })
     .then(ready);
 })();

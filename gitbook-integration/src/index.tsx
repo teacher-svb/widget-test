@@ -18,20 +18,21 @@ type Context = RuntimeContext<RuntimeEnvironment<AccountConfiguration>>;
 
 /** Stored in the page, so every reader sees the same lesson. */
 type Props = {
+    /** https URL of a lesson.md, anywhere (for example raw.githubusercontent.com). */
+    url?: string;
+    /** Blocks made before the URL field: a lesson id in the player's own lessons/ folder. */
     lesson?: string;
     /** Audio language for multilingual lessons; empty = the reader's browser language. */
     language?: string;
 };
 
-/** Values of the editor-only selects. */
+/** Values of the editor-only fields. */
 type State = {
-    lesson: string;
+    url: string;
     language: string;
 };
 
-type Action = { action: 'lesson.change' } | { action: 'language.change' };
-
-type LessonEntry = { id: string; title: string; summary?: string };
+type Action = { action: 'url.change' } | { action: 'language.change' };
 
 const LESSON_ID = /^[a-z0-9][a-z0-9_-]*$/i;
 const LANGUAGE = /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i;
@@ -56,42 +57,52 @@ function playerBase(context: Context): string | null {
     }
 }
 
+/** A lesson.md URL the player accepts: https (embed.html refuses anything else). */
+function lessonUrl(value: string | undefined): string | null {
+    try {
+        const url = new URL((value ?? '').trim());
+        return url.protocol === 'https:' ? url.toString() : null;
+    } catch {
+        return null;
+    }
+}
+
+/** The lesson.md this block plays: its URL, or for an older block its lesson id on the player's host. */
+function blockLessonUrl(base: string | null, props: Props): string | null {
+    if (props.url) return lessonUrl(props.url);
+    if (base && props.lesson && LESSON_ID.test(props.lesson)) return new URL(`lessons/${props.lesson}/lesson.md`, base).toString();
+    return null;
+}
+
 function embedUrl(base: string, props: Props, theme: 'light' | 'dark'): string {
     const url = new URL('embed.html', base);
-    url.searchParams.set('lesson', props.lesson ?? '');
+    const src = props.url ? lessonUrl(props.url) : null;
+    if (src) url.searchParams.set('src', src);
+    else url.searchParams.set('lesson', props.lesson ?? '');
     if (props.language) url.searchParams.set('lang', props.language);
     url.searchParams.set('theme', theme);
     return url.toString();
 }
 
-/** Lesson and language from a pasted player link: embed.html?lesson=x&lang=y or index.html#x. */
-function parsePlayerLink(link: string): Props | null {
+/**
+ * Props from a pasted link: a lesson.md (https, ending in .md), or a player link
+ * embed.html?src=<url>&lang=y, embed.html?lesson=x&lang=y or index.html#x.
+ */
+function parsePastedLink(link: string): Props | null {
     let url: URL;
     try {
         url = new URL(link);
     } catch {
         return null;
     }
+    const lang = url.searchParams.get('lang') ?? '';
+    const language = LANGUAGE.test(lang) ? lang : '';
+    if (url.protocol === 'https:' && url.pathname.endsWith('.md')) return { url: url.toString(), language: '' };
+    const src = lessonUrl(url.searchParams.get('src') ?? '');
+    if (src) return { url: src, language };
     const lesson = url.searchParams.get('lesson') ?? url.hash.slice(1);
     if (!LESSON_ID.test(lesson)) return null;
-    const language = url.searchParams.get('lang') ?? '';
-    return { lesson, language: LANGUAGE.test(language) ? language : '' };
-}
-
-async function fetchJson<T>(url: string): Promise<T | null> {
-    try {
-        const res = await fetch(url, { headers: { accept: 'application/json' } });
-        if (!res.ok) return null;
-        return (await res.json()) as T;
-    } catch {
-        return null;
-    }
-}
-
-async function loadLessons(base: string): Promise<LessonEntry[] | null> {
-    const list = await fetchJson<LessonEntry[]>(new URL('lessons/index.json', base).toString());
-    if (!Array.isArray(list)) return null;
-    return list.filter((l) => l && typeof l.id === 'string' && LESSON_ID.test(l.id));
+    return { lesson, language };
 }
 
 async function fetchText(url: string): Promise<string | null> {
@@ -130,31 +141,37 @@ function frontMatterLanguages(text: string): string[] {
     return values.filter((l) => LANGUAGE.test(l));
 }
 
-async function loadLanguages(base: string, lesson: string): Promise<string[]> {
-    if (!LESSON_ID.test(lesson)) return [];
-    const text = await fetchText(new URL(`lessons/${lesson}/lesson.md`, base).toString());
-    return text ? frontMatterLanguages(text) : [];
+/** null when the lesson could not be loaded. */
+async function loadLanguages(url: string): Promise<string[] | null> {
+    const text = await fetchText(url);
+    return text === null ? null : frontMatterLanguages(text);
 }
 
 const walkthroughBlock = createComponent<Props, State, Action, Context>({
     componentId: 'walkthrough',
 
-    initialState: (props) => ({
-        lesson: props.lesson ?? '',
+    initialState: (props, _renderContext, context) => ({
+        url: blockLessonUrl(playerBase(context), props) ?? props.url ?? '',
         language: props.language ?? '',
     }),
 
-    async action(element, action) {
+    async action(element, action, context) {
         switch (action.action) {
             case '@link.unfurl': {
-                const props = parsePlayerLink(action.url);
+                const props = parsePastedLink(action.url);
                 if (!props) return undefined;
-                return { props, state: { lesson: props.lesson ?? '', language: props.language ?? '' } };
+                const url = blockLessonUrl(playerBase(context), props) ?? '';
+                return { props, state: { url, language: props.language ?? '' } };
             }
-            case 'lesson.change': {
+            case 'url.change': {
                 // Another lesson may not have the same languages: back to automatic.
-                const lesson = LESSON_ID.test(element.state.lesson) ? element.state.lesson : '';
-                return { props: { lesson, language: '' }, state: { lesson, language: '' } };
+                const typed = element.state.url.trim();
+                const url = lessonUrl(typed);
+                if (!url) {
+                    // Invalid: keep what the block shows; the editor sees the message below the field.
+                    return { props: element.props, state: { ...element.state, url: typed } };
+                }
+                return { props: { url, language: '' }, state: { url, language: '' } };
             }
             case 'language.change': {
                 const language = LANGUAGE.test(element.state.language) ? element.state.language : '';
@@ -177,11 +194,11 @@ const walkthroughBlock = createComponent<Props, State, Action, Context>({
             );
         }
 
-        const { props } = element;
-        const hasLesson = !!props.lesson && LESSON_ID.test(props.lesson);
+        const { props, state } = element;
+        const src = blockLessonUrl(base, props);
         const editable = element.context.type === 'document' && element.context.editable;
 
-        const frame = hasLesson ? (
+        const frame = src ? (
             <webframe
                 source={{ url: embedUrl(base, props, element.context.theme) }}
                 aspectRatio={INITIAL_ASPECT_RATIO}
@@ -193,31 +210,24 @@ const walkthroughBlock = createComponent<Props, State, Action, Context>({
             return <block>{frame ?? <markdown content="_No lesson selected._" />}</block>;
         }
 
-        // Editors also get the lesson (and language) picker above it.
-        const [lessons, languages] = await Promise.all([
-            loadLessons(base),
-            hasLesson ? loadLanguages(base, props.lesson!) : Promise.resolve([]),
-        ]);
-
-        const lessonPicker = lessons ? (
-            <select
-                state="lesson"
-                initialValue={props.lesson ?? ''}
-                placeholder="Choose a lesson"
-                options={lessons.map((l) => ({ id: l.id, label: l.title || l.id }))}
-                onValueChange={{ action: 'lesson.change' }}
-            />
-        ) : (
-            // index.json could not be loaded: type the lesson folder name instead.
-            <textinput state="lesson" initialValue={props.lesson ?? ''} placeholder="lesson-id" />
-        );
+        // Editors also get the URL field (and the audio language) above it.
+        const languages = src ? await loadLanguages(src) : [];
+        const typed = (state.url ?? '').trim();
+        const message = typed && !lessonUrl(typed)
+            ? `\`${typed}\` is not an https address. Paste the https URL of a lesson.md.`
+            : src && languages === null
+              ? `Could not load \`${src}\`. Check the address; the host must allow other sites to read it (CORS), as raw.githubusercontent.com does.`
+              : !src
+                ? 'Paste the https URL of a lesson.md, for example `https://raw.githubusercontent.com/<user>/<repo>/main/lessons/<id>/lesson.md`, and press **Show lesson**.'
+                : null;
 
         const controls = [
-            <input label="Lesson" element={lessonPicker} />,
-            ...(lessons
-                ? []
-                : [<button label="Show lesson" onPress={{ action: 'lesson.change' }} />]),
-            ...(languages.length > 1
+            <input
+                label="Lesson URL"
+                element={<textinput state="url" initialValue={src ?? props.url ?? ''} placeholder="https://…/lesson.md" />}
+            />,
+            <button label="Show lesson" onPress={{ action: 'url.change' }} />,
+            ...(languages && languages.length > 1
                 ? [
                       <input
                           label="Audio"
@@ -241,15 +251,8 @@ const walkthroughBlock = createComponent<Props, State, Action, Context>({
             <block>
                 <vstack>
                     <hstack>{controls}</hstack>
-                    {frame ?? (
-                        <markdown
-                            content={
-                                lessons
-                                    ? 'Choose a lesson above.'
-                                    : `Could not load the lesson list from \`${base}lessons/index.json\`. Type a lesson folder name instead.`
-                            }
-                        />
-                    )}
+                    {message ? <markdown content={message} /> : null}
+                    {frame}
                 </vstack>
             </block>
         );

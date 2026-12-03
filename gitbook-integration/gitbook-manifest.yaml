@@ -24,7 +24,9 @@ blocks:
   - id: walkthrough
     title: Code walkthrough
     description: A narrated code lesson with a typing editor and live preview.
-    # Pasting a link that matches turns it into the block:
-    # .../embed.html?lesson=<id>&lang=<lang> or .../index.html#<id>
+    # Pasting a link that matches turns it into the block: a player link
+    # (.../embed.html?src=<url>, ?lesson=<id>&lang=<lang>, .../index.html#<id>)
+    # or a lesson.md on raw.githubusercontent.com. Other links stay links.
     urlUnfurl:
       - https://teacher-svb.github.io/widget-test/code-walkthrough/**
+      - https://raw.githubusercontent.com/**
