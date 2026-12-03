@@ -57,11 +57,16 @@ function playerBase(context: Context): string | null {
     }
 }
 
-/** A lesson.md URL the player accepts: https (embed.html refuses anything else). */
+/**
+ * A lesson.md URL the player accepts: https (embed.html refuses anything else).
+ * A folder URL gets lesson.md appended, as the player does.
+ */
 function lessonUrl(value: string | undefined): string | null {
     try {
         const url = new URL((value ?? '').trim());
-        return url.protocol === 'https:' ? url.toString() : null;
+        if (url.protocol !== 'https:') return null;
+        if (url.pathname.endsWith('/')) url.pathname += 'lesson.md';
+        return url.toString();
     } catch {
         return null;
     }
@@ -103,6 +108,11 @@ function parsePastedLink(link: string): Props | null {
     const lesson = url.searchParams.get('lesson') ?? url.hash.slice(1);
     if (!LESSON_ID.test(lesson)) return null;
     return { lesson, language };
+}
+
+/** Looks like a lesson: front matter or a `# <step-id>` heading. Keeps a pasted README.md a link. */
+function looksLikeLesson(text: string): boolean {
+    return /^\uFEFF?---[ \t]*\r?\n/.test(text) || /^# [A-Za-z0-9._-]+\s*$/m.test(text);
 }
 
 async function fetchText(url: string): Promise<string | null> {
@@ -160,12 +170,17 @@ const walkthroughBlock = createComponent<Props, State, Action, Context>({
             case '@link.unfurl': {
                 const props = parsePastedLink(action.url);
                 if (!props) return undefined;
+                // A pasted .md link is only a lesson if it looks like one.
+                if (props.url) {
+                    const text = await fetchText(props.url);
+                    if (text === null || !looksLikeLesson(text)) return undefined;
+                }
                 const url = blockLessonUrl(playerBase(context), props) ?? '';
                 return { props, state: { url, language: props.language ?? '' } };
             }
             case 'url.change': {
                 // Another lesson may not have the same languages: back to automatic.
-                const typed = element.state.url.trim();
+                const typed = (element.state.url ?? '').trim();
                 const url = lessonUrl(typed);
                 if (!url) {
                     // Invalid: keep what the block shows; the editor sees the message below the field.
